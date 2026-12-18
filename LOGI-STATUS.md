@@ -23,7 +23,30 @@ Base: OpenMouse-Bridge e5945d9 (v1.0.5). OpenLogi: 6b64b20 (v0.9.0).
   auto-installs (an upstream install would drop the Logitech driver).
 - vendor/gpui-pre-windows: shaders compiled at run time via D3DCompile from
   embedded HLSL (fxc.exe is not available for cross builds).
-- Version 1.0.5-logi.1.
+- Version 1.0.5-logi.2 (logi.1 + device pictures).
+- Device pictures (`src/device_images.rs`, `src/gpui_shell/device_art.rs`):
+  OpenLogi's asset index lookup reimplemented (not vendored: openlogi-assets
+  pulls ureq/backon/atomic-write-file). `{ext:x}{pid:04x}` from HID++
+  DeviceInformation 0x0003 (now read in `probe::identify`), then bare PID
+  suffix, then name == displayName. Render fetched with reqwest through
+  `remote_image::fetch_bytes` (public-IP check, timeouts, caps), sha256
+  checked, cached in `<config dir>/device-images/`; background worker thread;
+  panel polls `device_images::generation()` to redraw. Generic SVG icons in
+  `assets/device-icons/` (own drawings) served by `BridgeAssets`.
+  `OPENMOUSE_DEVICE_IMAGES=0` turns downloads off; `_BASE` overrides mirror.
+- README-LOGITECH: receivers without HID++ are not listed (wrong line fixed);
+  OpenLogi asset mirror credited.
+
+## Packaging
+```
+packaging/logitech/package.sh \
+  /workspace/work/target-cross/x86_64-pc-windows-gnu/release/openmouse-bridge.exe \
+  /workspace/work/target-cross/x86_64-unknown-linux-gnu/release/openmouse-bridge \
+  /workspace/work/nh/native-hid /workspace/work/nh/node-win.zip /workspace/work/nh/node-linux.tar.xz
+```
+Cross builds: `. /workspace/work/env-win.sh` / `env-linux.sh`, proxy vars
+unset, `cargo build --release --offline --target <triple>`; one cargo per
+target dir at a time.
 
 ## Tests
 - Simulated HID++ bus: `src/drivers/logitech/sim.rs`; tests in
@@ -36,5 +59,18 @@ Base: OpenMouse-Bridge e5945d9 (v1.0.5). OpenLogi: 6b64b20 (v0.9.0).
 - Host link uses lld (`/workspace/work/lld-cc.sh`); bfd ld got OOM-killed.
 - env: /workspace/work/env.sh.
 
-## Results
-(filled in below as builds finish)
+## Results (2026-12-18, 1.0.5-logi.2, commit after a4cb4c2)
+- Host tests (`cargo test --offline`, proxy vars unset, aarch64 host):
+  428 passed, 0 failed, 6 ignored (lib 362 + 5 ignored, bin 55 + 1 ignored,
+  integration 11, doc 0). Was 405 before device pictures (+23 new).
+- Windows x86_64-pc-windows-gnu: OK (incremental rebuild 5m33s).
+  `file`: PE32+ executable for MS Windows 5.02 (GUI), x86-64.
+- Linux x86_64-unknown-linux-gnu: OK (full -j1 build 53m, then incremental
+  5m33s). `file`: ELF 64-bit LSB pie executable, x86-64, dynamically linked.
+- Package: `dist/OpenMouseBridge-Logitech-1.0.5-logi.2.zip`, 129,784,917
+  bytes, sha256 c9ee30c4aa9be680928efbdd59455cf902cf02edce3e9321bad5688b2f0a4412
+  (`.sha256` beside it verifies). 4305 files; both binaries plus bundled
+  Node 24.18.1 helper for each platform. No Logitech images in the zip.
+- Only build warning: unused dependency `epaint_default_fonts` (pre-existing).
+- Not done: no run on real hardware, Windows or Omarchy; device-picture
+  lookup tested against a fixture index only (live mirror not contacted).
