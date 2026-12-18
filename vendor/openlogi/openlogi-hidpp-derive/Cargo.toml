@@ -1,0 +1,23 @@
+# Vendored from OpenLogi (https://github.com/AprilNEA/OpenLogi) @ 6b64b209868fa2aa52d3ecbf0236407bdbd591f2.
+# Only this manifest was changed: workspace-inherited keys were resolved to
+# the values OpenLogi's workspace sets, and `[lints] workspace = true` removed.
+[package]
+name = "openlogi-hidpp-derive"
+version = "0.9.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/AprilNEA/OpenLogi"
+authors = ["AprilNEA <dev@aprilnea.me>"]
+description = "Derive macro generating openlogi-hidpp's CreatableFeature/Feature boilerplate."
+keywords = ["hid++", "logitech", "derive", "proc-macro"]
+categories = ["development-tools::procedural-macro-helpers"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = { version = "3.0.3", features = ["full", "extra-traits"] }
+

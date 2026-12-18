@@ -2269,14 +2269,41 @@ fn canonical_battery_identity(device_id: &str, reported_name: &str) -> String {
 /// mouse a profile already covers (profile and discovery ids for the same
 /// physical mouse differ, so brand-level dedup keeps one battery entry).
 fn merge_detected_mice(
-    mut profiled: Vec<(String, String)>,
+    profiled: Vec<(String, String)>,
     detected: &[drivers::DetectedMouse],
 ) -> Vec<(String, String)> {
+    merge_detected_mice_with(profiled, detected, drivers::is_native_logitech_id)
+}
+
+/// [`merge_detected_mice`], told which device ids the native Logitech driver
+/// addresses one by one. Those are distinct devices, like Bluetooth ids, and
+/// a profile's Logitech id that is not one of them would only read one of
+/// them a second time, so it is left out while any native one is listed.
+fn merge_detected_mice_with(
+    mut profiled: Vec<(String, String)>,
+    detected: &[drivers::DetectedMouse],
+    native_logitech: impl Fn(&str) -> bool,
+) -> Vec<(String, String)> {
+    let is_logitech = |id: &str| {
+        id.split(':')
+            .next()
+            .is_some_and(|brand| brand.eq_ignore_ascii_case("logitech"))
+    };
+    let native_ids: Vec<&str> = detected
+        .iter()
+        .map(|mouse| mouse.device_id.as_str())
+        .filter(|id| native_logitech(id))
+        .collect();
+    if !native_ids.is_empty() {
+        profiled.retain(|(id, _)| !is_logitech(id) || native_ids.contains(&id.as_str()));
+    }
     for mouse in detected {
         let brand = mouse.device_id.split(':').next().unwrap_or_default();
         // Bluetooth ids carry each mouse's own address, so several of them
         // are distinct mice rather than one mouse under two ids.
-        let already_covered = if brand == drivers::BLUETOOTH_BRAND {
+        let already_covered = if brand == drivers::BLUETOOTH_BRAND
+            || native_ids.contains(&mouse.device_id.as_str())
+        {
             profiled.iter().any(|(id, _)| *id == mouse.device_id)
         } else {
             profiled.iter().any(|(id, _)| {

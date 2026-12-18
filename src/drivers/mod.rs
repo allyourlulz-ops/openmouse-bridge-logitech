@@ -28,11 +28,13 @@ pub fn without_no_driver_errors(message: &str) -> Option<String> {
 }
 pub mod delux;
 mod lamzu;
+mod logitech;
 mod native_hid;
 pub mod pulsar;
 mod registry;
 
 pub(crate) use bluetooth::BRAND as BLUETOOTH_BRAND;
+pub use logitech::is_native_id as is_native_logitech_id;
 pub use native_hid::{NativeBattery, NativeStatus, spawn_button_listener};
 
 /// A mouse Bridge discovered by itself, by scanning the HID bus for vendor
@@ -170,9 +172,62 @@ pub fn detect_mice() -> Vec<DetectedMouse> {
         }
         None => detect_by_vendor(),
     };
+    // Logitech HID++ devices the native driver reaches replace the entries
+    // the other sources made for the same receiver or device: a receiver is
+    // listed as each device paired to it instead.
+    if let Some(native) = detect_logitech()
+        && !native.is_empty()
+    {
+        let covered = logitech::covered_products();
+        mice.retain(|mouse| {
+            mouse.vendor_id != LOGITECH_VENDOR_ID
+                || !covered.contains(&(mouse.vendor_id, mouse.product_id))
+        });
+        for mouse in native {
+            if !mice.iter().any(|known| known.device_id == mouse.device_id) {
+                mice.push(mouse);
+            }
+        }
+    }
     // Bluetooth mice no HID driver reaches, whose battery the system reads.
     bluetooth::add_battery_only_mice(&mut mice);
     mice
+}
+
+/// The native Logitech driver's devices. It may open devices only while
+/// Bridge holds device access and no panel session owns the bus; otherwise it
+/// reuses its last list.
+fn detect_logitech() -> Option<Vec<DetectedMouse>> {
+    if !logitech::enabled() || cfg!(test) {
+        return None;
+    }
+    let access = device_access_within(std::time::Duration::from_secs(2)).ok();
+    let may_open = access.is_some() && !crate::hid::client_session_active();
+    let found = logitech::detect(may_open);
+    drop(access);
+    found
+}
+
+/// Applies a profile's panel settings beyond DPI and report rate (Logitech's
+/// LightForce switch mode) through the helper after the native driver set
+/// the numbers. A missing helper only costs those extra settings.
+fn apply_extra_settings_via_helper(profile: &ApplicationProfile, brand: &str) {
+    let Some(snapshot) = profile.settings.snapshot.as_ref() else {
+        return;
+    };
+    let has_extra = snapshot.as_object().is_some_and(|fields| {
+        fields
+            .iter()
+            .any(|(key, value)| !value.is_null() && key != "dpi" && key != "pollingRateHz")
+    });
+    if !has_extra {
+        return;
+    }
+    if let Err(error) =
+        native_hid::apply_snapshot_only(brand, snapshot, registry::devices_for(brand).as_ref())
+    {
+        tracing::warn!(%error, "The helper could not apply the profile's other Logitech settings");
+    }
 }
 
 /// Adds the vendor-found mice the registry did not list. The brand prefix of
@@ -392,6 +447,19 @@ pub fn apply_profile(profile: &ApplicationProfile) -> Result<bool> {
                 native_hid::apply(profile, registry::devices_for(&brand).as_ref())
             }
         }
+        logitech::BRAND => {
+            if logitech::apply_settings_held(
+                &profile.device.id,
+                Some(&profile.device.name),
+                profile.settings.dpi,
+                profile.settings.polling_rate_hz,
+            )? {
+                apply_extra_settings_via_helper(profile, &brand);
+                Ok(true)
+            } else {
+                native_hid::apply(profile, registry::devices_for(&brand).as_ref())
+            }
+        }
         _ => native_hid::apply(profile, registry::devices_for(&brand).as_ref()),
     }
 }
@@ -445,6 +513,11 @@ fn read_settings_held(device_id: &str) -> Result<Option<automation::Readback>> {
     if brand.eq_ignore_ascii_case(pulsar::BRAND) {
         return pulsar::read_settings().map(Some);
     }
+    if brand.eq_ignore_ascii_case(logitech::BRAND)
+        && let Some(settings) = logitech::read_settings_held(device_id)?
+    {
+        return Ok(Some(settings));
+    }
     native_hid::read_settings(brand, registry::devices_for(brand).as_ref())
 }
 
@@ -462,6 +535,11 @@ fn write_settings_held(
         return Ok(true);
     }
     if brand.eq_ignore_ascii_case(delux::BRAND) && delux::apply_settings(dpi, polling_rate_hz)? {
+        return Ok(true);
+    }
+    if brand.eq_ignore_ascii_case(logitech::BRAND)
+        && logitech::apply_settings_held(device_id, None, dpi, polling_rate_hz)?
+    {
         return Ok(true);
     }
     native_hid::apply_settings(
@@ -497,6 +575,20 @@ pub fn read_status(device_id: &str) -> Result<Option<NativeStatus>> {
     {
         return Ok(Some(status));
     }
+    if brand.eq_ignore_ascii_case(logitech::BRAND)
+        && let Some(mut status) = logitech::read_status_held(device_id)?
+    {
+        // LightForce switch mode is the helper's to read.
+        if logitech::switch_mode_due(device_id) {
+            let mode = native_hid::read_status(brand, registry::devices_for(brand).as_ref())
+                .ok()
+                .flatten()
+                .and_then(|helper| helper.switch_mode);
+            logitech::remember_switch_mode(device_id, mode.clone());
+            status.switch_mode = mode;
+        }
+        return Ok(Some(status));
+    }
     native_hid::read_status(brand, registry::devices_for(brand).as_ref())
 }
 
@@ -506,6 +598,11 @@ pub fn apply_settings(brand: &str, dpi: Option<u32>, polling_rate_hz: Option<u32
     let mut access = device_access_within(DEVICE_ACCESS_WAIT)?;
     ensure_native_ownership()?;
     access.invalidate(brand, dpi.is_some(), polling_rate_hz.is_some())?;
+    if brand.eq_ignore_ascii_case(logitech::BRAND)
+        && logitech::apply_settings_held(brand, None, dpi, polling_rate_hz)?
+    {
+        return Ok(true);
+    }
     native_hid::apply_settings(
         brand,
         dpi,

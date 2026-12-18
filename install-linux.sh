@@ -31,6 +31,7 @@ ASSET="openmouse-bridge-linux-x64-full.zip"
 LEGACY_ASSET="openmouse-bridge-linux-x64.zip"
 RAW_BASE="https://raw.githubusercontent.com/${REPO}/main"
 TAG="latest"
+LOCAL_DIR=""
 INSTALL_DIR=""
 BIN_LINK_DIR=""
 SYSTEM=false
@@ -58,6 +59,8 @@ usage() {
 Usage: install-linux.sh [options]
 Options:
   --tag TAG        Install release TAG instead of the latest (e.g. v1.0.0)
+  --local          Install the package this script was unpacked with (the
+                   files next to it) instead of downloading a release
   --dir DIR        Install files to DIR (default: ~/.local/share/openmouse-bridge)
   --system         System-wide install to /opt/openmouse-bridge with a
                    /usr/local/bin symlink (needs root/sudo)
@@ -75,6 +78,7 @@ USAGE
 while [ $# -gt 0 ]; do
     case "$1" in
         --tag) TAG="${2:?--tag needs a value}"; shift 2 ;;
+        --local) LOCAL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"; shift ;;
         --dir) INSTALL_DIR="${2:?--dir needs a value}"; shift 2 ;;
         --system) SYSTEM=true; shift ;;
         --no-deps) WITH_DEPS=false; shift ;;
@@ -216,6 +220,10 @@ SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", PROGRAM="/bin/sh /etc/udev/openmouse-bri
 KERNEL=="uinput", MODE="0660", TAG+="uaccess", OPTIONS+="static_node=uinput"
 # Macro trigger keys: Bridge grabs the keyboard events a Logitech mouse sends.
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="046d", PROGRAM="/bin/sh /etc/udev/openmouse-bridge-is-mouse %S%p", @ACCESS@
+# Logitech build: every Logitech hidraw node over USB or Bluetooth, for the
+# native HID++ driver (receivers, Bluetooth mice and keyboards included).
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", @ACCESS@
+SUBSYSTEM=="hidraw", KERNELS=="0005:046D:*", @ACCESS@
 OPENMOUSE_UDEV_RULE
 }
 
@@ -505,6 +513,10 @@ main() {
     # Expand $tmp now: it is local to main(), so a single-quoted trap would
     # hit "tmp: unbound variable" under `set -u` when it fires on EXIT.
     trap "rm -rf \"$tmp\"" EXIT
+    if [ -n "$LOCAL_DIR" ]; then
+        [ -f "$LOCAL_DIR/openmouse-bridge" ] || die "--local: no openmouse-bridge next to this script in $LOCAL_DIR"
+        log "Installing the local build in $LOCAL_DIR..."
+    else
     log "Downloading OpenMouse Bridge ($TAG)..."
     if ! download "$(release_url)" "$tmp/$ASSET"; then
         # Only a release that has no -full asset falls back; any other failure
@@ -525,18 +537,27 @@ main() {
             shasum -a 256 -c "$ASSET.sha256"
         fi
     )
+    fi
 
     # 3. Extract.
-    command -v unzip >/dev/null 2>&1 || die "unzip is required to extract the release (install it, then rerun)"
+    [ -n "$LOCAL_DIR" ] || command -v unzip >/dev/null 2>&1 || die "unzip is required to extract the release (install it, then rerun)"
     log "Installing to $INSTALL_DIR..."
     if [ ! -w "$(dirname "$INSTALL_DIR")" ]; then
         [ "$sudo" = "none" ] && die "cannot write to $(dirname "$INSTALL_DIR"); rerun with sudo or pick --dir"
         $sudo mkdir -p "$INSTALL_DIR"
-        $sudo unzip -oq "$tmp/$ASSET" -d "$INSTALL_DIR"
+        if [ -n "$LOCAL_DIR" ]; then
+            $sudo cp -a "$LOCAL_DIR"/. "$INSTALL_DIR"/
+        else
+            $sudo unzip -oq "$tmp/$ASSET" -d "$INSTALL_DIR"
+        fi
         $sudo chmod +x "$binary"
     else
         mkdir -p "$INSTALL_DIR"
-        unzip -oq "$tmp/$ASSET" -d "$INSTALL_DIR"
+        if [ -n "$LOCAL_DIR" ]; then
+            cp -a "$LOCAL_DIR"/. "$INSTALL_DIR"/
+        else
+            unzip -oq "$tmp/$ASSET" -d "$INSTALL_DIR"
+        fi
         chmod +x "$binary"
     fi
     # ~/.local/bin may be root-owned from an older install that used sudo

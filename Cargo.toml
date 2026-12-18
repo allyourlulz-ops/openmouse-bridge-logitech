@@ -1,6 +1,6 @@
 [package]
 name = "openmouse-bridge"
-version = "1.0.5"
+version = "1.0.5-logi.1"
 edition = "2024"
 description = "Local native HID and desktop companion for the OpenMouse control panel"
 license = "MIT"
@@ -10,6 +10,13 @@ winresource = "0.1"
 
 [dependencies]
 anyhow = "1.0"
+# Native Logitech HID++ driver (src/drivers/logitech.rs), built on OpenLogi's
+# HID++ crates, vendored unmodified apart from their manifests.
+hidpp = { package = "openlogi-hidpp", path = "vendor/openlogi/openlogi-hidpp" }
+openlogi-device-registry = { path = "vendor/openlogi/openlogi-device-registry" }
+futures = { version = "0.3.31", default-features = false, features = ["std", "executor"] }
+futures-timer = "3.0.4"
+thiserror = "2"
 axum = { version = "0.8", features = ["ws"] }
 directories = "6.0"
 # macos-shared-device: macOS otherwise seizes every opened device, which freezes
@@ -128,3 +135,7 @@ gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 # which otherwise shrink below their buffer (see the patch note in
 # vendor/gpui-pre-linux/src/linux/wayland/window.rs).
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
+# Keep GPUI 0.3.9; compile the Windows backend's HLSL shaders at run time with
+# the system's d3dcompiler_47.dll, from source embedded in the binary, so the
+# Windows build can be cross-compiled without fxc.exe (Logitech build).
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }

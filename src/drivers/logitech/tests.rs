@@ -1,0 +1,553 @@
+//! The native Logitech driver against simulated HID++ buses (see `sim`).
+//! No real hardware was available: these are the driver's only bench.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    ffi::CString,
+    sync::{Arc, Mutex},
+};
+
+use hidpp::{
+    channel::{HidppChannel, RequestSwId, SwIdPolicy},
+    nibble::U4,
+};
+
+use super::{
+    BRIDGE_SW_ID, devices_of, probe,
+    probe::{Battery, Generation, Kind, Link, ProbeError},
+    probe_channel, receivers,
+    sim::{Bus, Device, Feature, Pairing, Receiver, ReceiverRegisters, SimChannel},
+    transport::HidppNode,
+};
+
+fn channel(product_id: u16, bus: Bus) -> (Arc<HidppChannel>, Arc<Mutex<Bus>>) {
+    let (raw, bus) = SimChannel::new(product_id, bus);
+    let mut chan = futures::executor::block_on(HidppChannel::from_raw_channel(raw)).unwrap();
+    chan.set_sw_id_policy(SwIdPolicy::Fixed(
+        RequestSwId::new(U4::from_lo(BRIDGE_SW_ID)).unwrap(),
+    ));
+    (Arc::new(chan), bus)
+}
+
+fn node(product_id: u16, serial: &str) -> HidppNode {
+    HidppNode {
+        key: format!("/dev/hidraw-{product_id:04x}"),
+        path: CString::new(format!("/dev/hidraw-{product_id:04x}")).unwrap(),
+        short_path: None,
+        vendor_id: 0x046d,
+        product_id,
+        serial: serial.into(),
+        product: "USB Receiver".into(),
+        supports_short: true,
+        supports_long: true,
+    }
+}
+
+fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+    futures::executor::block_on(future)
+}
+
+/// An MX Master-style HID++ 2.0 mouse: unified battery, extended DPI and
+/// extended report rate.
+fn modern_mouse() -> Device {
+    Device::V20 {
+        name: "MX Master 3S".into(),
+        device_type: 3,
+        features: vec![
+            Feature::NameType,
+            Feature::Unified {
+                percent: 85,
+                level: 4,
+                status: 0,
+                reports_percent: true,
+            },
+            Feature::ExtendedDpi {
+                dpi: 1000,
+                from: 200,
+                to: 8000,
+                step: 50,
+            },
+            Feature::ExtendedReportRate {
+                rate: 3,
+                list: 0b0000_1111,
+            },
+        ],
+    }
+}
+
+/// A SetPoint-era HID++ 1.0 mouse (an MX Revolution or M705 type): battery
+/// in register 0x0D, and a legacy sensor-resolution register.
+fn legacy_mouse() -> Device {
+    let mut long_registers = HashMap::new();
+    let mut resolution = [0u8; 16];
+    resolution[0..2].copy_from_slice(&800u16.to_le_bytes());
+    resolution[2..4].copy_from_slice(&800u16.to_le_bytes());
+    long_registers.insert(probe::LEGACY_DPI_REGISTER, resolution);
+    Device::V10 {
+        registers: HashMap::from([(0x0d, [60, 0, 0x30])]),
+        long_registers,
+    }
+}
+
+fn unifying_bus() -> Bus {
+    Bus {
+        receiver: Some(Receiver {
+            registers: ReceiverRegisters::Unifying,
+            slots: BTreeMap::from([
+                (
+                    1,
+                    Pairing {
+                        wpid: 0x4082,
+                        kind: 0x02,
+                        name: "MX Master 3".into(),
+                        serial: [0x12, 0x34, 0x56, 0x78],
+                    },
+                ),
+                (
+                    2,
+                    Pairing {
+                        wpid: 0x101a,
+                        kind: 0x02,
+                        name: "M705".into(),
+                        serial: [0xab, 0xcd, 0xef, 0x01],
+                    },
+                ),
+                (
+                    3,
+                    Pairing {
+                        wpid: 0x2011,
+                        kind: 0x01,
+                        name: "K520".into(),
+                        serial: [0, 0, 0, 0],
+                    },
+                ),
+            ]),
+        }),
+        // Slot 3's keyboard is asleep.
+        devices: BTreeMap::from([(1, modern_mouse()), (2, legacy_mouse())]),
+        ..Bus::default()
+    }
+}
+
+#[test]
+fn unifying_receiver_lists_every_paired_device_with_names_read_only() {
+    let (chan, bus) = channel(0xc52b, unifying_bus());
+    let kind = receivers::receiver_kind(0x046d, 0xc52b).unwrap();
+    let found = run(probe::list_receiver(&chan, kind));
+    assert_eq!(found.len(), 3, "{found:#?}");
+
+    assert_eq!(found[0].index, 1);
+    assert_eq!(found[0].generation, Some(Generation::V20));
+    assert_eq!(found[0].name.as_deref(), Some("MX Master 3S"));
+    assert_eq!(found[0].kind, Kind::Mouse);
+    assert_eq!(found[0].wpid, Some(0x4082));
+    assert_eq!(found[0].serial.as_deref(), Some("12345678"));
+
+    assert_eq!(found[1].generation, Some(Generation::V10));
+    assert_eq!(found[1].name.as_deref(), Some("M705"));
+    assert_eq!(found[1].display_name(), "Logitech M705");
+
+    // Asleep: listed from the receiver's records, not answering.
+    assert_eq!(found[2].generation, None);
+    assert_eq!(found[2].kind, Kind::Keyboard);
+    assert_eq!(found[2].name.as_deref(), Some("K520"));
+    assert_eq!(found[2].serial, None);
+
+    assert!(bus.lock().unwrap().writes.is_empty(), "listing wrote");
+
+    let devices = devices_of(&node(0xc52b, "ABCD0001"), Some(kind), found);
+    let ids: Vec<&str> = devices.iter().map(|d| d.device_id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["Logitech:12345678", "Logitech:ABCDEF01", "Logitech:ABCD0001.3"]
+    );
+    assert_eq!(devices[0].name, "Logitech MX Master 3S");
+    assert!(devices.iter().all(|d| d.link() == Link::Wireless));
+}
+
+#[test]
+fn hidpp20_unified_battery_dpi_and_report_rate_are_read() {
+    let (chan, _) = channel(0xc52b, unifying_bus());
+    let status = run(probe::read_status(&chan, 1, Link::Wireless)).unwrap();
+    assert_eq!(
+        status.battery,
+        Some(Battery {
+            percent: 85,
+            charging: false
+        })
+    );
+    assert_eq!(status.dpi, Some(1000));
+    assert_eq!(status.polling_rate_hz, Some(1000));
+    assert_eq!(status.name.as_deref(), Some("MX Master 3S"));
+}
+
+#[test]
+fn hidpp10_battery_and_legacy_dpi_register_are_read() {
+    let (chan, bus) = channel(0xc52b, unifying_bus());
+    let status = run(probe::read_status(&chan, 2, Link::Wireless)).unwrap();
+    assert_eq!(
+        status.battery,
+        Some(Battery {
+            percent: 60,
+            charging: false
+        })
+    );
+    assert_eq!(status.dpi, Some(800));
+    assert_eq!(status.polling_rate_hz, None);
+    assert!(bus.lock().unwrap().writes.is_empty());
+}
+
+#[test]
+fn hidpp10_status_register_maps_levels_and_charging() {
+    let mut bus = Bus {
+        receiver: Some(Receiver {
+            registers: ReceiverRegisters::None,
+            slots: BTreeMap::new(),
+        }),
+        ..Bus::default()
+    };
+    bus.devices.insert(
+        1,
+        Device::V10 {
+            // Register 0x07: level Good (5), recharging (0x21 mask).
+            registers: HashMap::from([(0x07, [5, 0x21, 0])]),
+            long_registers: HashMap::new(),
+        },
+    );
+    let (chan, _) = channel(0xc50e, bus);
+    let status = run(probe::read_status(&chan, 1, Link::Wireless)).unwrap();
+    assert_eq!(
+        status.battery,
+        Some(Battery {
+            percent: 60,
+            charging: true
+        })
+    );
+    assert_eq!(status.dpi, None);
+}
+
+#[test]
+fn asleep_devices_read_as_unanswered() {
+    let (chan, _) = channel(0xc52b, unifying_bus());
+    assert!(matches!(
+        run(probe::read_status(&chan, 3, Link::Wireless)),
+        Err(ProbeError::Unanswered)
+    ));
+}
+
+#[test]
+fn legacy_receiver_without_pairing_registers_is_listed_by_ping() {
+    // A 27 MHz receiver (MX1000 era): no 0xB5 register, one HID++ 1.0 mouse.
+    let bus = Bus {
+        receiver: Some(Receiver {
+            registers: ReceiverRegisters::None,
+            slots: BTreeMap::new(),
+        }),
+        devices: BTreeMap::from([(1, legacy_mouse())]),
+        ..Bus::default()
+    };
+    let (chan, bus) = channel(0xc50e, bus);
+    let kind = receivers::receiver_kind(0x046d, 0xc50e).unwrap();
+    let found = run(probe::list_receiver(&chan, kind));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].index, 1);
+    assert_eq!(found[0].generation, Some(Generation::V10));
+    let devices = devices_of(&node(0xc50e, ""), Some(kind), found);
+    assert_eq!(devices[0].device_id, "Logitech:046d:c50e.1");
+    assert_eq!(devices[0].name, "Logitech Device");
+    assert!(bus.lock().unwrap().writes.is_empty());
+}
+
+#[test]
+fn nano_receiver_falls_back_to_ping_when_registers_are_missing() {
+    let bus = Bus {
+        receiver: Some(Receiver {
+            registers: ReceiverRegisters::None,
+            slots: BTreeMap::new(),
+        }),
+        devices: BTreeMap::from([(2, modern_mouse())]),
+        ..Bus::default()
+    };
+    let (chan, _) = channel(0xc52f, bus);
+    let kind = receivers::receiver_kind(0x046d, 0xc52f).unwrap();
+    assert_eq!(kind.listing, receivers::Listing::UnifyingRegisters);
+    let found = run(probe::list_receiver(&chan, kind));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].index, 2);
+    assert_eq!(found[0].name.as_deref(), Some("MX Master 3S"));
+}
+
+#[test]
+fn bolt_receiver_lists_pairings_and_codenames() {
+    let bus = Bus {
+        receiver: Some(Receiver {
+            registers: ReceiverRegisters::Bolt,
+            slots: BTreeMap::from([(
+                1,
+                Pairing {
+                    wpid: 0xb034,
+                    kind: 0x02,
+                    name: "MX Anywhere 3S".into(),
+                    serial: [0x0a, 0x0b, 0x0c, 0x0d],
+                },
+            )]),
+        }),
+        devices: BTreeMap::new(),
+        ..Bus::default()
+    };
+    let (chan, bus) = channel(0xc548, bus);
+    let kind = receivers::receiver_kind(0x046d, 0xc548).unwrap();
+    let found = run(probe::list_receiver(&chan, kind));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].wpid, Some(0xb034));
+    assert_eq!(found[0].name.as_deref(), Some("MX Anywhere 3S"));
+    assert_eq!(found[0].serial.as_deref(), Some("0A0B0C0D"));
+    assert_eq!(found[0].generation, None, "asleep");
+    assert!(bus.lock().unwrap().writes.is_empty());
+}
+
+/// A wired HID++ 2.0 gaming mouse with the older battery, DPI and
+/// report-rate features (0x1000, 0x2201, 0x8060).
+fn wired_mouse(features: Vec<Feature>) -> Bus {
+    Bus {
+        receiver: None,
+        devices: BTreeMap::from([(
+            0xff,
+            Device::V20 {
+                name: "G703".into(),
+                device_type: 3,
+                features,
+            },
+        )]),
+        ..Bus::default()
+    }
+}
+
+fn older_features() -> Vec<Feature> {
+    vec![
+        Feature::NameType,
+        Feature::BatteryStatus {
+            level: 50,
+            next: 30,
+            status: 1,
+        },
+        Feature::AdjustableDpi {
+            dpi: 800,
+            list: vec![400, 800, 1600, 3200],
+        },
+        Feature::ReportRate {
+            ms: 2,
+            list: 0b1000_0011,
+        },
+    ]
+}
+
+#[test]
+fn direct_device_is_found_and_reads_legacy_battery_feature() {
+    let (chan, _) = channel(0xc08b, wired_mouse(older_features()));
+    let (receiver, found) = run(probe_channel(&chan, &node(0xc08b, "")));
+    assert!(receiver.is_none());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].index, 0xff);
+    let status = run(probe::read_status(&chan, 0xff, Link::Wired)).unwrap();
+    assert_eq!(
+        status.battery,
+        Some(Battery {
+            percent: 50,
+            charging: true
+        })
+    );
+    assert_eq!(status.dpi, Some(800));
+    assert_eq!(status.polling_rate_hz, Some(500));
+}
+
+#[test]
+fn dpi_and_rate_writes_are_confirmed_and_read_back() {
+    let (chan, bus) = channel(0xc08b, wired_mouse(older_features()));
+    let applied = run(probe::write_settings(
+        &chan,
+        0xff,
+        Link::Wired,
+        Some(1600),
+        Some(1000),
+        false,
+    ))
+    .unwrap();
+    assert_eq!(applied.dpi, Some(1600));
+    assert_eq!(applied.polling_rate_hz, Some(1000));
+    let writes = bus.lock().unwrap().writes.clone();
+    assert_eq!(
+        writes,
+        [
+            (0xff, "0x2201 dpi 1600".to_owned()),
+            (0xff, "0x8060 interval 1".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn unsupported_values_are_refused_before_anything_is_written() {
+    let (chan, bus) = channel(0xc08b, wired_mouse(older_features()));
+    // 1234 DPI is not in the sensor's list; 300 Hz is no whole interval.
+    assert!(matches!(
+        run(probe::write_settings(&chan, 0xff, Link::Wired, Some(1234), None, false)),
+        Err(ProbeError::Rejected(_))
+    ));
+    assert!(matches!(
+        run(probe::write_settings(&chan, 0xff, Link::Wired, None, Some(300), false)),
+        Err(ProbeError::Rejected(_))
+    ));
+    // 250 Hz (4 ms) is a whole interval the device did not list.
+    assert!(matches!(
+        run(probe::write_settings(&chan, 0xff, Link::Wired, None, Some(250), false)),
+        Err(ProbeError::Rejected(_))
+    ));
+    // A DPI that is fine paired with a rate that is not: nothing goes out.
+    assert!(matches!(
+        run(probe::write_settings(&chan, 0xff, Link::Wired, Some(1600), Some(300), false)),
+        Err(ProbeError::Rejected(_))
+    ));
+    assert!(bus.lock().unwrap().writes.is_empty());
+}
+
+#[test]
+fn extended_features_write_through_0x2202_and_0x8061() {
+    let (chan, bus) = channel(0xc52b, unifying_bus());
+    let applied = run(probe::write_settings(
+        &chan,
+        1,
+        Link::Wireless,
+        Some(1650),
+        Some(500),
+        false,
+    ))
+    .unwrap();
+    assert_eq!(applied.dpi, Some(1650));
+    assert_eq!(applied.polling_rate_hz, Some(500));
+    // 1675 is inside the range but off its 50-DPI step; 2000 Hz is not listed.
+    assert!(run(probe::write_settings(&chan, 1, Link::Wireless, Some(1675), None, false)).is_err());
+    assert!(run(probe::write_settings(&chan, 1, Link::Wireless, None, Some(2000), false)).is_err());
+    let writes = bus.lock().unwrap().writes.clone();
+    assert_eq!(
+        writes,
+        [
+            (1, "0x2202 dpi 1650".to_owned()),
+            (1, "0x8061 rate 2".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn unknown_devices_stay_read_only() {
+    // A HID++ 2.0 device with none of the setting features (a keyboard).
+    let (chan, bus) = channel(
+        0xc33f,
+        wired_mouse(vec![Feature::NameType, Feature::Voltage {
+            millivolts: 3900,
+            flags: 0,
+        }]),
+    );
+    let status = run(probe::read_status(&chan, 0xff, Link::Wired)).unwrap();
+    assert_eq!(
+        status.battery,
+        Some(Battery {
+            percent: 65,
+            charging: false
+        })
+    );
+    assert!(matches!(
+        run(probe::write_settings(&chan, 0xff, Link::Wired, Some(800), Some(1000), false)),
+        Err(ProbeError::Unsupported(_))
+    ));
+    assert!(bus.lock().unwrap().writes.is_empty());
+}
+
+#[test]
+fn legacy_dpi_register_is_written_only_when_opted_in() {
+    let (chan, bus) = channel(0xc52b, unifying_bus());
+    assert!(matches!(
+        run(probe::write_settings(&chan, 2, Link::Wireless, Some(1200), None, false)),
+        Err(ProbeError::Unsupported(_))
+    ));
+    assert!(matches!(
+        run(probe::write_settings(&chan, 2, Link::Wireless, None, Some(500), true)),
+        Err(ProbeError::Unsupported(_))
+    ));
+    assert!(bus.lock().unwrap().writes.is_empty());
+    let applied = run(probe::write_settings(
+        &chan,
+        2,
+        Link::Wireless,
+        Some(1200),
+        None,
+        true,
+    ))
+    .unwrap();
+    assert_eq!(applied.dpi, Some(1200));
+    assert_eq!(
+        bus.lock().unwrap().writes,
+        [(2, format!("long register {:#04x}", probe::LEGACY_DPI_REGISTER))]
+    );
+}
+
+#[test]
+fn voltage_maps_to_a_monotonic_percentage() {
+    assert_eq!(probe::voltage_percent(3400), 0);
+    assert_eq!(probe::voltage_percent(3500), 0);
+    assert_eq!(probe::voltage_percent(3900), 65);
+    assert_eq!(probe::voltage_percent(4200), 100);
+    let mut last = 0;
+    for mv in (3400..4300).step_by(10) {
+        let percent = probe::voltage_percent(mv);
+        assert!(percent >= last, "{mv} mV");
+        last = percent;
+    }
+}
+
+#[test]
+fn report_rate_and_register_decoders() {
+    assert_eq!(probe::interval_hz(1), Some(1000));
+    assert_eq!(probe::interval_hz(8), Some(125));
+    assert_eq!(probe::interval_hz(0), None);
+    let mut data = [0u8; 16];
+    data[0..2].copy_from_slice(&1600u16.to_le_bytes());
+    assert_eq!(probe::decode_legacy_dpi(&data), Some(1600));
+    data[2..4].copy_from_slice(&800u16.to_le_bytes());
+    assert_eq!(probe::decode_legacy_dpi(&data), None, "unequal axes");
+    assert_eq!(probe::decode_legacy_dpi(&[0x80; 16]), None);
+
+    let mut record = [0u8; 16];
+    record[..8].copy_from_slice(&[0x20, 0x51, 8, 0x40, 0x82, 0, 0, 0x02]);
+    let pairing = probe::decode_unifying_pairing(1, &record).unwrap();
+    assert_eq!(pairing.wpid, Some(0x4082));
+    assert_eq!(pairing.kind, Some(Kind::Mouse));
+    assert_eq!(probe::decode_unifying_pairing(1, &[0x20; 16]).map(|p| p.wpid), Some(Some(0x2020)));
+    assert_eq!(probe::decode_unifying_pairing(1, &[0; 16]), None);
+
+    let mut name = [0u8; 16];
+    name[..6].copy_from_slice(&[0x40, 4, b'M', b'7', b'0', b'5']);
+    assert_eq!(probe::decode_unifying_name(&name).as_deref(), Some("M705"));
+    assert_eq!(probe::serial_text(&[0, 0, 0, 0]), None);
+    assert_eq!(probe::serial_text(&[0xde, 0xad, 0xbe, 0xef]).as_deref(), Some("DEADBEEF"));
+}
+
+#[test]
+fn targets_resolve_by_id_name_or_the_only_pointing_device() {
+    let (chan, _) = channel(0xc52b, unifying_bus());
+    let kind = receivers::receiver_kind(0x046d, 0xc52b).unwrap();
+    let found = run(probe::list_receiver(&chan, kind));
+    super::set_inventory_for_test(devices_of(&node(0xc52b, "R1"), Some(kind), found));
+    assert_eq!(
+        super::target("Logitech:ABCDEF01", None).map(|d| d.index),
+        Some(2)
+    );
+    // Two mice: a profile id the driver does not know needs a name.
+    assert_eq!(super::target("Logitech:G Pro", None), None);
+    assert_eq!(
+        super::target("Logitech:whatever", Some("Logitech M705")).map(|d| d.index),
+        Some(2)
+    );
+    assert!(super::is_native_id("Logitech:12345678"));
+    assert!(!super::is_native_id("Logitech:nope"));
+    super::set_inventory_for_test(Vec::new());
+}

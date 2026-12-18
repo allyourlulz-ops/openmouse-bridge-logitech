@@ -96,7 +96,7 @@ pub async fn check_for_update() -> Result<Option<UpdateInfo>> {
         serde_json::from_slice(&bytes).context("could not parse latest.json")?;
     let kind = feed::current_install_kind();
     Ok(
-        match feed::offer(&latest, crate::BRIDGE_VERSION, kind.as_ref())? {
+        match feed::offer(&latest, &crate::upstream_base_version(), kind.as_ref())? {
             feed::Offer::None => None,
             feed::Offer::Install { version, asset } => Some(UpdateInfo {
                 version: version.to_string(),

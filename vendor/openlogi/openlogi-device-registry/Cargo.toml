@@ -1,0 +1,15 @@
+# Vendored from OpenLogi (https://github.com/AprilNEA/OpenLogi) @ 6b64b209868fa2aa52d3ecbf0236407bdbd591f2.
+# Only this manifest was changed: workspace-inherited keys were resolved to
+# the values OpenLogi's workspace sets, and `[lints] workspace = true` removed.
+[package]
+name = "openlogi-device-registry"
+version = "0.9.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/AprilNEA/OpenLogi"
+authors = ["AprilNEA <dev@aprilnea.me>"]
+description = "Pure hardware identity registry for OpenLogi devices and receivers."
+keywords = ["logitech", "hidpp", "device", "registry", "hid"]
+categories = ["hardware-support", "no-std"]
+

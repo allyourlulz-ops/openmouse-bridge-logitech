@@ -167,6 +167,16 @@ pub fn apply_settings(
     apply_settings_with_snapshot(brand, dpi, polling_rate_hz, None, devices)
 }
 
+/// Applies only a profile's opaque panel settings (`snapshot`), leaving DPI
+/// and polling rate alone: for a brand whose numbers a native driver set.
+pub(super) fn apply_snapshot_only(
+    brand: &str,
+    snapshot: &serde_json::Value,
+    devices: Option<&Devices>,
+) -> Result<bool> {
+    apply_settings_with_snapshot(brand, None, None, Some(snapshot), devices)
+}
+
 fn apply_settings_with_snapshot(
     brand: &str,
     dpi: Option<u32>,

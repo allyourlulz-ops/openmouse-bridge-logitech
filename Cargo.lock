@@ -1957,6 +1957,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
 
 [[package]]
+name = "futures-timer"
+version = "3.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af43fadb8a98512d547e37b4e92e0ced13e205c061b87b4623eff01d918d6968"
+
+[[package]]
 name = "futures-util"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2933,6 +2939,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hidreport"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2ea658c147ab3cf36313b696b49b7a58cc436ff3d9e6b48243d31cc19580647"
+dependencies = [
+ "hut",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "hkdf"
 version = "0.12.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3008,6 +3024,15 @@ name = "httpdate"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
+name = "hut"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a6847b91daf99e3afce87a66f4c8e371776f4567e4e3f9ef48705baaca09795"
+dependencies = [
+ "thiserror 1.0.69",
+]
 
 [[package]]
 name = "hybrid-array"
@@ -4234,6 +4259,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "num_enum"
+version = "0.7.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d0bca838442ec211fa11de3a8b0e0e8f3a4522575b5c4c06ed722e005036f26"
+dependencies = [
+ "num_enum_derive",
+ "rustversion",
+]
+
+[[package]]
+name = "num_enum_derive"
+version = "0.7.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "680998035259dcfcafe653688bf2aa6d3e2dc05e98be6ab46afb089dc84f1df8"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "objc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4634,13 +4681,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "openlogi-device-registry"
+version = "0.9.0"
+
+[[package]]
+name = "openlogi-hidpp"
+version = "0.9.0"
+dependencies = [
+ "async-channel",
+ "async-trait",
+ "bitflags 2.13.2",
+ "derive_more",
+ "futures",
+ "futures-timer",
+ "hex",
+ "hidreport",
+ "num_enum",
+ "openlogi-device-registry",
+ "openlogi-hidpp-derive",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "openlogi-hidpp-derive"
+version = "0.9.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
+]
+
+[[package]]
 name = "openmouse-bridge"
-version = "1.0.5"
+version = "1.0.5-logi.1"
 dependencies = [
  "anyhow",
  "axum",
  "directories",
  "epaint_default_fonts",
+ "futures",
+ "futures-timer",
  "gpui-kit",
  "hidapi",
  "ksni",
@@ -4651,6 +4732,8 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "openlogi-device-registry",
+ "openlogi-hidpp",
  "png 0.18.1",
  "raw-window-handle",
  "reqwest",
@@ -4660,6 +4743,7 @@ dependencies = [
  "sha2 0.10.9",
  "skrifa 0.44.0",
  "sysinfo 0.37.2",
+ "thiserror 2.0.21",
  "tokio",
  "tower",
  "tower-http",
