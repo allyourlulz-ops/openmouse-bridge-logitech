@@ -5,6 +5,7 @@
 //! which are polled on a timer. See docs/gpui-migration.md.
 
 mod ascii;
+mod device_art;
 mod panel;
 mod theme;
 mod tray;
@@ -101,7 +102,7 @@ pub fn run() -> Result<()> {
     // A panic in the window must not take the whole app down for good: it is
     // caught here so the relaunch below can run.
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-        application().with_assets(assets::AllAssets).run(move |cx| {
+        application().with_assets(device_art::BridgeAssets).run(move |cx| {
             init(cx);
             theme::apply(cx);
             crate::runtime::configure_tray_only_application();

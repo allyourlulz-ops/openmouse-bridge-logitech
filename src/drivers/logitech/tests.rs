@@ -551,3 +551,73 @@ fn targets_resolve_by_id_name_or_the_only_pointing_device() {
     assert!(!super::is_native_id("Logitech:nope"));
     super::set_inventory_for_test(Vec::new());
 }
+
+// --- product-picture model ids ----------------------------------------------
+
+#[test]
+fn device_information_gives_the_picture_key_of_a_direct_device() {
+    let mut features = older_features();
+    features.insert(
+        0,
+        Feature::DeviceInfo {
+            model_ids: [0xb034, 0xc547, 0],
+            extended: 0x02,
+        },
+    );
+    let (chan, _) = channel(0xb034, wired_mouse(features));
+    let node = node(0xb034, "");
+    let (receiver, found) = run(probe_channel(&chan, &node));
+    assert_eq!(found[0].model_ids, [0xb034, 0xc547]);
+    assert_eq!(found[0].extended_model_id, Some(0x02));
+    let devices = devices_of(&node, receiver, found);
+    let model = super::model_of(&devices[0]);
+    assert!(model.logitech);
+    assert_eq!(model.kind, crate::device_images::GenericKind::Mouse);
+    assert_eq!(model.extended_model_id, Some(0x02));
+    // Deduplicated: the node's own PID is already the first transport id.
+    assert_eq!(model.product_ids, [0xb034, 0xc547]);
+    assert_eq!(model.name.as_deref(), Some("G703"));
+}
+
+#[test]
+fn a_device_without_device_information_is_keyed_by_its_pids() {
+    let (chan, _) = channel(0xc08b, wired_mouse(older_features()));
+    let node = node(0xc08b, "");
+    let (receiver, found) = run(probe_channel(&chan, &node));
+    assert!(found[0].model_ids.is_empty());
+    assert_eq!(found[0].extended_model_id, None);
+    let model = super::model_of(&devices_of(&node, receiver, found)[0]);
+    assert_eq!(model.product_ids, [0xc08b]);
+}
+
+#[test]
+fn a_paired_device_is_keyed_by_its_wireless_pid_not_the_receiver() {
+    let (chan, _) = channel(0xc52b, unifying_bus());
+    let node = node(0xc52b, "");
+    let (receiver, found) = run(probe_channel(&chan, &node));
+    let devices = devices_of(&node, receiver, found);
+    let mx = devices
+        .iter()
+        .find(|device| device.found.wpid == Some(0x4082))
+        .expect("MX Master 3");
+    let model = super::model_of(mx);
+    assert!(!model.product_ids.contains(&0xc52b), "{model:?}");
+    assert!(model.product_ids.contains(&0x4082), "{model:?}");
+    let keyboard = devices
+        .iter()
+        .find(|device| device.found.wpid == Some(0x2011))
+        .expect("K520");
+    assert_eq!(
+        super::model_of(keyboard).kind,
+        crate::device_images::GenericKind::Keyboard
+    );
+}
+
+#[test]
+fn a_vid_pid_device_id_names_a_device_pid_but_never_a_receiver() {
+    assert_eq!(super::product_id_in("Logitech:046d:c08b"), Some(0xc08b));
+    assert_eq!(super::product_id_in("Logitech:046d:c52b"), None);
+    assert_eq!(super::product_id_in("Logitech:046d:c52b.1"), None);
+    assert_eq!(super::product_id_in("Logitech:2B0C1A0D"), None);
+    assert_eq!(super::product_id_in("Razer:1532:00b7"), None);
+}

@@ -1,6 +1,6 @@
 # OpenMouse Bridge
 
-> **Logitech build (1.0.5-logi.1).** This tree adds a native Logitech HID++
+> **Logitech build (1.0.5-logi.2).** This tree adds a native Logitech HID++
 > driver built on OpenLogi's HID++ crates. See
 > [packaging/README-LOGITECH.md](packaging/README-LOGITECH.md) and the
 > third-party notice at the end of this file.
@@ -404,3 +404,11 @@ lists, and register layouts from Logitech's published HID++ documentation.
 
 `vendor/gpui-pre-windows` is GPUI's Windows backend (Apache-2.0, see its
 `LICENSE-APACHE`), patched to compile its shaders at run time.
+
+Device pictures in the tray panel (`src/device_images.rs`) reimplement the
+index lookup of OpenLogi's `openlogi-assets` crate (**MIT OR Apache-2.0**) and
+are downloaded at run time from **OpenLogi's asset mirror**
+(<https://assets.openlogi.org>). The renders are Logitech's own product images;
+none are included in this repository or its packages. The generic device icons
+in `assets/device-icons/` were drawn for this build (MIT, like Bridge).
+`OPENMOUSE_DEVICE_IMAGES=0` turns the downloads off.

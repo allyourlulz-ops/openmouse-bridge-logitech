@@ -58,6 +58,8 @@ pub(crate) struct Receiver {
 
 #[derive(Clone, Debug)]
 pub(crate) enum Feature {
+    /// 0x0003 DeviceInformation: transport product ids and extended model.
+    DeviceInfo { model_ids: [u16; 3], extended: u8 },
     /// 0x0005 DeviceTypeAndName.
     NameType,
     /// 0x1004 UnifiedBattery.
@@ -89,6 +91,7 @@ pub(crate) enum Feature {
 impl Feature {
     fn id(&self) -> u16 {
         match self {
+            Self::DeviceInfo { .. } => 0x0003,
             Self::NameType => 0x0005,
             Self::Unified { .. } => 0x1004,
             Self::BatteryStatus { .. } => 0x1000,
@@ -285,6 +288,22 @@ impl Bus {
         };
         let mut write: Option<String> = None;
         let response = match (feature, function) {
+            (
+                Feature::DeviceInfo {
+                    model_ids,
+                    extended,
+                },
+                0,
+            ) => {
+                let mut data = [0u8; 16];
+                data[0] = 1;
+                data[6] = 0x07;
+                for (slot, id) in model_ids.iter().enumerate() {
+                    data[7 + slot * 2..9 + slot * 2].copy_from_slice(&id.to_be_bytes());
+                }
+                data[13] = *extended;
+                reply(&data)
+            }
             (Feature::NameType, 0) => reply(&[u8::try_from(name.len()).unwrap()]),
             (Feature::NameType, 1) => {
                 let start = usize::from(params[0]).min(name.len());

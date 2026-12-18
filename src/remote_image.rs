@@ -113,12 +113,23 @@ pub async fn fetch(link: &str) -> Result<(Vec<u8>, &'static str)> {
     let _download = DOWNLOADS
         .try_acquire()
         .map_err(|_| anyhow!("too many downloads at once, try again in a moment"))?;
-    tokio::time::timeout(TOTAL_TIMEOUT, download(link))
+    let bytes = fetch_bytes(link, MAX_DOWNLOAD_BYTES).await?;
+    let kind = image_type(&bytes).context("that link is not a PNG, JPEG, GIF or WebP image")?;
+    Ok((bytes, kind))
+}
+
+/// Downloads `link` with the same checks as [`fetch`] (public addresses
+/// only, no proxy, redirect limit, per-request and total timeouts) and at
+/// most `max_bytes`, without judging what the bytes are. Device pictures
+/// use it for the asset index and renders; it does not take one of the
+/// wallpaper download slots.
+pub async fn fetch_bytes(link: &str, max_bytes: usize) -> Result<Vec<u8>> {
+    tokio::time::timeout(TOTAL_TIMEOUT, download(link, max_bytes))
         .await
         .map_err(|_| anyhow!("the download took too long"))?
 }
 
-async fn download(link: &str) -> Result<(Vec<u8>, &'static str)> {
+async fn download(link: &str, max_bytes: usize) -> Result<Vec<u8>> {
     let mut url = Url::parse(link).context("that is not a link")?;
     for _ in 0..=MAX_REDIRECTS {
         let addresses = check(&url).await?;
@@ -159,10 +170,9 @@ async fn download(link: &str) -> Result<(Vec<u8>, &'static str)> {
             .context("the download was interrupted")?
         {
             bytes.extend_from_slice(&chunk);
-            ensure!(bytes.len() <= MAX_DOWNLOAD_BYTES, "that image is too big");
+            ensure!(bytes.len() <= max_bytes, "that image is too big");
         }
-        let kind = image_type(&bytes).context("that link is not a PNG, JPEG, GIF or WebP image")?;
-        return Ok((bytes, kind));
+        return Ok(bytes);
     }
     bail!("the link redirects too many times")
 }

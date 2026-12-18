@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "mx_master_3s": {
+      "modelId": "2b043",
+      "modelIds": ["2b043", "2b034"],
+      "displayName": "MX Master 3S",
+      "extendedDisplayName": "Wireless Mouse MX Master 3S",
+      "type": "MOUSE",
+      "asset_path": "v1/devices/mx_master_3s/",
+      "files": [
+        {"name": "core_metadata.json", "sha256": "00", "bytes": 10},
+        {"name": "front_core.png", "sha256": "@MX_SHA@", "bytes": 67},
+        {"name": "side_core.png", "sha256": "11", "bytes": 10}
+      ]
+    },
+    "mx_master_4": {
+      "modelId": "2b042",
+      "displayName": "MX Master 4",
+      "type": "MOUSE",
+      "asset_path": "v1/devices/mx_master_4/",
+      "files": [{"name": "front_core.png", "sha256": "@MX_SHA@", "bytes": 67}]
+    },
+    "k380": {
+      "modelId": "1b342",
+      "displayName": "K380",
+      "type": "KEYBOARD",
+      "asset_path": "v1/devices/k380/",
+      "files": [
+        {"name": "metadata.json", "sha256": "22", "bytes": 10},
+        {"name": "front.png", "sha256": "", "bytes": 67}
+      ]
+    },
+    "unifying_receiver": {
+      "modelId": "0c52b",
+      "displayName": "Unifying Receiver",
+      "type": "RECEIVER",
+      "asset_path": "v1/devices/unifying_receiver/",
+      "files": [{"name": "manifest.json", "sha256": "33", "bytes": 10}]
+    },
+    "evil": {
+      "modelId": "9dead",
+      "displayName": "Evil",
+      "type": "MOUSE",
+      "asset_path": "../../etc/",
+      "files": [{"name": "front.png", "sha256": "", "bytes": 67}]
+    }
+  }
+}

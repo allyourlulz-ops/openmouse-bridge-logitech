@@ -1,0 +1,3 @@
+The generic device icons in this folder (mouse, keyboard, receiver, headset)
+were drawn for OpenMouse Bridge's Logitech build and are released under the
+project's own license. They are not derived from any third-party icon set.

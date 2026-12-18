@@ -34,7 +34,7 @@ use hidpp::{
 };
 
 use super::{DetectedMouse, NativeBattery, NativeStatus};
-use probe::{DIRECT_FALLBACK_INDEX, DIRECT_INDEX, Found, Link, ProbeError};
+use probe::{DIRECT_FALLBACK_INDEX, DIRECT_INDEX, Found, Kind, Link, ProbeError};
 use receivers::ReceiverKind;
 use transport::{HidapiChannel, HidppNode};
 
@@ -224,6 +224,7 @@ pub(super) fn detect(may_open: bool) -> Option<Vec<DetectedMouse>> {
     }
     let devices: Vec<NativeDevice> = nodes.iter().flat_map(probe_node).collect();
     let detected = devices.iter().map(NativeDevice::detected).collect();
+    remember_image_models(&devices);
     *cached = Some(Inventory {
         signature,
         probed_at: Instant::now(),
@@ -247,6 +248,68 @@ pub(super) fn covered_products() -> Vec<(u16, u16)> {
             products
         })
         .unwrap_or_default()
+}
+
+/// The picture-lookup model of every native device seen this session, kept
+/// apart from the inventory so the status view never waits on a probe.
+static IMAGE_MODELS: Mutex<Option<HashMap<String, crate::device_images::DeviceModel>>> =
+    Mutex::new(None);
+
+fn remember_image_models(devices: &[NativeDevice]) {
+    let mut models = IMAGE_MODELS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let models = models.get_or_insert_with(HashMap::new);
+    for device in devices {
+        models.insert(device.device_id.clone(), model_of(device));
+    }
+}
+
+/// What the product-picture lookup needs to know about a native device.
+pub(crate) fn image_model(device_id: &str) -> Option<crate::device_images::DeviceModel> {
+    IMAGE_MODELS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()?
+        .get(device_id)
+        .cloned()
+}
+
+pub(crate) fn model_of(device: &NativeDevice) -> crate::device_images::DeviceModel {
+    use crate::device_images::{DeviceModel, GenericKind};
+    let found = &device.found;
+    let kind = match found.kind {
+        Kind::Keyboard | Kind::Numpad => GenericKind::Keyboard,
+        Kind::Headset => GenericKind::Headset,
+        Kind::Unknown | Kind::Other => GenericKind::from_name(&device.name),
+        _ => GenericKind::Mouse,
+    };
+    let mut product_ids = found.model_ids.clone();
+    product_ids.extend(found.wpid);
+    // A direct (USB or Bluetooth) device's own product id; a receiver's
+    // would name the receiver.
+    if device.receiver.is_none() {
+        product_ids.push(device.node.product_id);
+    }
+    let mut seen = std::collections::HashSet::new();
+    product_ids.retain(|id| *id != 0 && seen.insert(*id));
+    DeviceModel {
+        logitech: true,
+        kind,
+        extended_model_id: found.extended_model_id,
+        product_ids,
+        name: found.name.clone().or_else(|| Some(device.name.clone())),
+    }
+}
+
+/// The product id a Logitech device id carries in a `vid:pid` tail, unless
+/// it is a receiver's (that would name the receiver, not the device).
+pub(crate) fn product_id_in(device_id: &str) -> Option<u16> {
+    let tail = device_id.split_once(':')?.1;
+    let (vid, pid) = tail.split_once(':')?;
+    let vid = u16::from_str_radix(vid, 16).ok()?;
+    let pid = u16::from_str_radix(pid, 16).ok()?;
+    (vid == 0x046d && receivers::receiver_kind(vid, pid).is_none()).then_some(pid)
 }
 
 /// Whether `device_id` names a device of the native driver's last list.

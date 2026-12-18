@@ -23,7 +23,7 @@ use openmouse_bridge::{
 };
 use tokio::sync::mpsc as tokio_mpsc;
 
-use super::{ExitFlags, ascii};
+use super::{ExitFlags, ascii, device_art};
 use crate::overlay::Overlay;
 use crate::runtime::{
     BridgeCommand, UpdateEvent, WINDOW_WIDTH, notify_natively, open_logs, service_label,
@@ -237,6 +237,9 @@ pub struct PanelView {
     /// Home's "Updated to …" line was opened or dismissed this session; the
     /// core saves it too, but the snapshot only catches up a second later.
     whats_new_dismissed: bool,
+    /// The device-picture generation last drawn; a newer one means a
+    /// product render arrived and Home should redraw.
+    image_generation: u64,
 }
 
 pub struct Drained {
@@ -464,6 +467,7 @@ impl PanelView {
                 .ok(),
             incoming_notes: None,
             whats_new_dismissed: false,
+            image_generation: openmouse_bridge::device_images::generation(),
         }
     }
 
@@ -485,6 +489,11 @@ impl PanelView {
             self.notification_sound = snapshot.notification_sound;
             self.notification_volume = snapshot.notification_volume;
             self.snapshot = Some(snapshot);
+            changed = true;
+        }
+        let image_generation = openmouse_bridge::device_images::generation();
+        if image_generation != self.image_generation {
+            self.image_generation = image_generation;
             changed = true;
         }
         if let UdevFix::Running(result) = &self.udev_fix
@@ -1086,9 +1095,19 @@ impl PanelView {
                     .text_sm()
                     .child(
                         div()
-                            .truncate()
-                            .text_color(if device.connected { accent } else { muted })
-                            .child(device.name.clone()),
+                            .flex()
+                            .flex_row()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2()
+                            .child(device_art::device_art(&device.id, &device.model, muted, line))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(if device.connected { accent } else { muted })
+                                    .child(device.name.clone()),
+                            ),
                     )
                     .child(
                         div()
@@ -2141,6 +2160,7 @@ mod tests {
             dpi: Some(1600),
             polling_rate_hz: Some(4000),
             switch_mode: None,
+            model: Default::default(),
         };
         assert_eq!(known_device_text(&device), "73% · 1600 DPI · 4000 Hz");
         device.polling_rate_hz = None;

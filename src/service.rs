@@ -753,6 +753,9 @@ pub struct KnownDeviceStatus {
     pub polling_rate_hz: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub switch_mode: Option<String>,
+    /// What the panel's product-picture lookup needs (not part of the API).
+    #[serde(skip)]
+    pub model: crate::device_images::DeviceModel,
 }
 
 /// Whether a remembered mouse can be reached right now.
@@ -1015,6 +1018,7 @@ impl BridgeService {
                     dpi: device.dpi,
                     polling_rate_hz: device.polling_rate_hz,
                     switch_mode: device.switch_mode.clone(),
+                    model: drivers::device_model(&device.id, &device.name),
                 }
             })
             .collect::<Vec<_>>();

@@ -80,6 +80,30 @@ const KNOWN_BRANDS: &[(&str, &[u16])] = &[
     ("WALLHACK", &[0x3879, 0x1caa]),
 ];
 
+/// What the tray panel's product-picture lookup knows about a device: the
+/// native Logitech driver's HID++ model ids while it is plugged in, else its
+/// brand and name (a Logitech device it saw before keeps its cached picture).
+pub fn device_model(device_id: &str, name: &str) -> crate::device_images::DeviceModel {
+    use crate::device_images::{DeviceModel, GenericKind};
+    if let Some(model) = logitech::image_model(device_id) {
+        return model;
+    }
+    let brand = device_id.split(':').next().unwrap_or_default().trim();
+    let logitech = brand.eq_ignore_ascii_case(logitech::BRAND)
+        || (brand.is_empty() && brand_in_name(name) == Some("Logitech"));
+    DeviceModel {
+        logitech,
+        kind: GenericKind::from_name(name),
+        extended_model_id: None,
+        product_ids: if logitech {
+            logitech::product_id_in(device_id).into_iter().collect()
+        } else {
+            Vec::new()
+        },
+        name: Some(name.to_owned()),
+    }
+}
+
 /// The brand a model name starts with ("Attack Shark R5 Ultra" is Attack
 /// Shark's), for mice that vendor-id discovery labels with another brand.
 pub fn brand_in_name(name: &str) -> Option<&'static str> {

@@ -5,6 +5,21 @@ the version in `Cargo.toml` and the release tag. The release workflow
 publishes the entry as the release notes and in `latest.json` (what Bridge's
 update check shows), and refuses to release a version without one.
 
+## 1.0.5-logi.2
+
+### New
+
+- The tray panel shows each device's product picture: Logitech's own render,
+  found through OpenLogi's asset mirror and downloaded in the background,
+  checked against its SHA-256 and cached for offline use. Devices without one,
+  and other brands, get a generic mouse, keyboard, receiver or headset icon.
+  `OPENMOUSE_DEVICE_IMAGES=0` turns the downloads off.
+
+### Fixes
+
+- The Logitech README no longer says receivers without HID++ stay listed;
+  they are not listed.
+
 ## 1.0.5-logi.1
 
 ### New

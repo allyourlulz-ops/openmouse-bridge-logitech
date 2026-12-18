@@ -38,10 +38,48 @@ please report what your devices do.
   startup by Windows' own `d3dcompiler_47.dll` from source embedded in the
   binary (upstream compiles them at build time with `fxc.exe`, which cannot
   run on the Linux machine this was built on).
-- **Updates**: the version is `1.0.5-logi.1`. Bridge still checks the
+- **Updates**: the version is `1.0.5-logi.2`. Bridge still checks the
   upstream feed, but compares against 1.0.5 and never installs an update
   by itself: installing an upstream release would replace this build and
   drop the Logitech driver. You will be told when one is out.
+
+- **Product pictures** in the tray panel. Each device row shows the
+  device's product render, the same picture Logitech Options+ and OpenLogi
+  show, or a generic mouse, keyboard, receiver or headset icon when there
+  is none (see below).
+
+## Device pictures
+
+The renders are **Logitech's own product images**. None are shipped in
+this package: Bridge downloads them at run time from **OpenLogi's asset
+mirror** (<https://assets.openlogi.org>, run by the OpenLogi project),
+using the same lookup as OpenLogi's `openlogi-assets` crate
+(MIT OR Apache-2.0), reimplemented in `src/device_images.rs`:
+
+1. `index.json` from the mirror lists each product with the model ids it
+   answers to and its files, each with a SHA-256.
+2. A device is matched by `{extended model id}{product id}` from HID++
+   DeviceInformation (`0x0003`), else by its bare product id (receiver
+   wireless PID, USB or Bluetooth PID), else by its name against the
+   product's display name.
+3. The product's front render (`front_core.png`, else `front.png`) is
+   downloaded, checked against the index's SHA-256, and kept in
+   `device-images/` next to Bridge's config file (Windows:
+   `%APPDATA%\OpenMouse\OpenMouse Bridge\config\device-images`, Linux:
+   `~/.config/openmousebridge/device-images`). The index is refreshed
+   weekly; offline, the cached index and renders are used.
+
+Downloads run on a background thread with the same limits as Bridge's
+other image downloads (public addresses only, 10 s per request, 30 s in
+all, 8 MB index and 4 MB render caps); a failure is retried after 30
+minutes and never shows an error. Most legacy devices have no render and
+keep the generic icon, as do other brands' mice, so the panel looks the
+same throughout. The generic icons were drawn for this build.
+
+- `OPENMOUSE_DEVICE_IMAGES=0` turns downloads off (pictures already
+  downloaded are still shown).
+- `OPENMOUSE_DEVICE_IMAGES_BASE=<url>` uses another mirror with the same
+  layout.
 
 ## Devices and protocols covered
 
@@ -85,7 +123,8 @@ against the rates the current connection lists) and Report Rate `0x8060`
   pinging each slot, which is read-only but finds only devices that are
   awake. A sleeping mouse appears once it is moved.
 - 27 MHz receivers: many of them expose no HID++ interface at all; those
-  stay listed (as before) by USB vendor id only, with no battery.
+  are not listed. Bridge shows no row for a receiver without HID++ and
+  nothing behind it.
 - Devices whose receiver or interface has no HID++ collection (some very
   old cordless sets, non-HID++ webcams, headsets on other protocols) are
   not reachable by this driver.
@@ -107,6 +146,16 @@ against the rates the current connection lists) and Report Rate `0x8060`
   meant for the Linux kernel driver or other tools.
 - `OPENMOUSE_LOGITECH_NATIVE=0` turns the native driver off entirely.
 
+## Third-party credits
+
+- OpenLogi (<https://github.com/AprilNEA/OpenLogi>, MIT OR
+  Apache-2.0; `openlogi-hidpp` 0BSD): the vendored HID++ crates and the
+  device-picture lookup this build reimplements. Licences are in
+  `THIRD-PARTY-LICENSES/`.
+- OpenLogi asset mirror (<https://assets.openlogi.org>): serves the product
+  renders at run time. The renders are Logitech's product images and remain
+  Logitech's; they are not part of this package or its licence.
+
 ## Known gaps
 
 - Not run on real hardware, nor on Windows or Omarchy themselves: both
@@ -114,6 +163,9 @@ against the rates the current connection lists) and Report Rate `0x8060`
   and link. The Windows build is not code-signed, so SmartScreen will warn.
 - LightForce switch mode is read and written by the Node helper only, and
   is read only when exactly one Logitech pointing device is listed.
+- Device pictures: matching was tested against a fixture index only, not
+  the live mirror or real devices; a device the index keys differently
+  shows the generic icon.
 - No onboard-profile editing, button remapping, lighting, SmartShift or
   other OpenLogi features: Bridge's profiles hold DPI and polling rate.
 - HID++ 1.0 report rate and legacy DPI writes (see above).

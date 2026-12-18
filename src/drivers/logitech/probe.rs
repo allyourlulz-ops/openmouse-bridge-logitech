@@ -22,6 +22,7 @@ use hidpp::{
         adjustable_dpi::AdjustableDpiFeature,
         battery_status::{BatteryStatusFeature, LegacyBatteryStatus},
         battery_voltage::{BatteryVoltageFeature, VoltageChargingStatus},
+        device_information::DeviceInformationFeature,
         device_type_and_name::{DeviceType, DeviceTypeAndNameFeature},
         extended_dpi::{DpiDirection, DpiRange, ExtendedDpiFeature, SetDpiParameters},
         extended_report_rate::{
@@ -170,6 +171,12 @@ pub(crate) struct Found {
     pub serial: Option<String>,
     /// `None` when the device did not answer (asleep, out of range).
     pub generation: Option<Generation>,
+    /// HID++ 2.0 DeviceInformation (0x0003): the product ids of each
+    /// transport (zero when unused) and the extended model byte. Together
+    /// they key the product picture (`{ext:x}{pid:04x}`, see
+    /// `crate::device_images`). Empty when the device does not report them.
+    pub model_ids: Vec<u16>,
+    pub extended_model_id: Option<u8>,
 }
 
 impl Found {
@@ -379,6 +386,8 @@ pub(crate) async fn identify(
         wpid: record.wpid,
         serial: record.serial.clone(),
         generation: ping(chan, index).await,
+        model_ids: Vec::new(),
+        extended_model_id: None,
     };
     if found.generation == Some(Generation::V20)
         && let Some(Ok(mut device)) =
@@ -393,6 +402,12 @@ pub(crate) async fn identify(
         }
         if let Some(Ok(kind)) = within(REQUEST_TIMEOUT, names.get_device_type()).await {
             found.kind = Kind::from_device_type(kind);
+        }
+        if let Some(info) = feature::<DeviceInformationFeature>(&mut device).await
+            && let Some(Ok(info)) = within(REQUEST_TIMEOUT, info.get_device_info()).await
+        {
+            found.model_ids = info.model_id.into_iter().filter(|id| *id != 0).collect();
+            found.extended_model_id = Some(info.extended_model_id);
         }
     }
     found

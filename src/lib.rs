@@ -3,6 +3,7 @@ pub mod applications;
 pub mod buttons;
 pub mod changelog;
 pub mod config;
+pub mod device_images;
 pub mod devices;
 pub mod drivers;
 pub mod games;
