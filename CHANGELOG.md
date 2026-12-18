@@ -22,6 +22,12 @@ update check shows), and refuses to release a version without one.
 - Bridge no longer checks upstream's update feed: an upstream release would
   replace this build and remove the Logitech driver.
 
+### Upstream
+
+- Merged upstream OpenMouse Bridge `main` at
+  [`ff4cdad`](https://github.com/OpenMouse-Project/OpenMouse-Bridge/commit/ff4cdadc78f5da89d712632e521fbc8ddecbc82c)
+  (1 new upstream commit(s) since `e5945d9`).
+
 ## 1.0.5-logi.2
 
 ### New
