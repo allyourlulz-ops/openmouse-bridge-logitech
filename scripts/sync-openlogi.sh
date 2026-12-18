@@ -43,8 +43,7 @@ cp "$work/openlogi/LICENSE-MIT" "$work/openlogi/LICENSE-APACHE" vendor/openlogi/
 
 sed -i "s/^OPENLOGI_SHA=.*/OPENLOGI_SHA=$new/" "$env_file"
 
-if [ "$old" = "$new" ] && git diff --quiet -- vendor/openlogi "$env_file" \
-    && [ -z "$(git status --porcelain -- vendor/openlogi)" ]; then
+if [ "$old" = "$new" ] && [ -z "$(git status --porcelain -- vendor/openlogi)" ]; then
     echo "unchanged $new"
 else
     echo "updated $old $new"
