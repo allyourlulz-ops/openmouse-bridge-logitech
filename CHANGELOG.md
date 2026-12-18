@@ -5,6 +5,22 @@ the version in `Cargo.toml` and the release tag. The release workflow
 publishes the entry as the release notes and in `latest.json` (what Bridge's
 update check shows), and refuses to release a version without one.
 
+## 1.0.5-logi.1
+
+### New
+
+- Native Logitech driver (HID++ 1.0 and 2.0) built on OpenLogi's HID++ crates:
+  Bolt, Unifying, Lightspeed, Nano and 27 MHz receivers, wired and Bluetooth
+  devices; battery, DPI and polling rate without Node.js.
+- Each device paired to a Logitech receiver is listed on its own.
+- The udev rule reaches every Logitech hidraw node over USB and Bluetooth.
+- `install-linux.sh --local` installs an unpacked build.
+
+### Changes
+
+- Updates are offered but not installed automatically in this build, since an
+  upstream release would replace the Logitech driver.
+
 ## 1.0.5
 
 ### New

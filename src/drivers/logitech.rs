@@ -176,6 +176,13 @@ fn probe_node(node: &HidppNode) -> Vec<NativeDevice> {
         }
     };
     let (receiver, found) = futures::executor::block_on(probe_channel(&chan, node));
+    tracing::debug!(
+        node = %node.key,
+        product_id = format_args!("{:04x}", node.product_id),
+        receiver = receiver.map(|kind| kind.family.label()),
+        devices = found.len(),
+        "Probed a Logitech HID++ node"
+    );
     devices_of(node, receiver, found)
 }
 

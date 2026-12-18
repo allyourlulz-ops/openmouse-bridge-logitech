@@ -1,0 +1,122 @@
+# OpenMouse Bridge — Logitech build (@VERSION@)
+
+A private build of OpenMouse Bridge (upstream v1.0.5, commit e5945d9) with
+a native Logitech HID++ driver folded in, built on OpenLogi's HID++ crates.
+
+- `windows-x64/` — Windows 10/11 x64. Run `openmouse-bridge.exe`.
+- `linux-x64-omarchy/` — Linux x86_64, made for Omarchy (Arch, Hyprland,
+  waybar). Start with `linux-x64-omarchy/OMARCHY.md`.
+
+**Untested on real hardware.** No Logitech device was available while this
+was built. The driver was tested only against simulated HID++ devices
+(receivers and mice answering the protocol as documented). It is
+conservative by design (see "Safety" below), but expect rough edges, and
+please report what your devices do.
+
+## What was added
+
+- **Native Logitech driver** (`src/drivers/logitech.rs` and
+  `src/drivers/logitech/`). It talks HID++ directly over Bridge's own
+  `hidapi`, so Logitech devices work without Node.js. It is wired into
+  Bridge's device discovery, the battery/status poll that feeds the panel,
+  tray icon and low-battery alerts, and profile switching (DPI and polling
+  rate per game).
+- **OpenLogi's HID++ stack, vendored** under `vendor/openlogi/`:
+  `openlogi-hidpp` (HID++ 1.0 registers and 2.0 features, receivers),
+  `openlogi-hidpp-derive` and `openlogi-device-registry`, unmodified except
+  their `Cargo.toml` (workspace keys resolved). Credits and licences are in
+  the README's third-party section.
+- **Node helper kept as a fallback.** When the native driver finds nothing,
+  or a device lacks the feature for a setting, the bundled `native-hid`
+  helper (`@openmouse/protocol`) is tried as before. LightForce switch mode
+  (PRO X Superlight 2 family) is still applied and read by the helper,
+  so it needs the helper (Windows: bundled; Linux: `pacman -S nodejs`).
+- **udev rule** (Linux) grants the seat user access to every Logitech
+  hidraw node over USB and Bluetooth, so receivers, Bluetooth mice and
+  keyboards are reachable without root.
+- **Windows backend patch**: GPUI's Windows shaders are compiled at
+  startup by Windows' own `d3dcompiler_47.dll` from source embedded in the
+  binary (upstream compiles them at build time with `fxc.exe`, which cannot
+  run on the Linux machine this was built on).
+- **Updates**: the version is `1.0.5-logi.1`. Bridge still checks the
+  upstream feed, but compares against 1.0.5 and never installs an update
+  by itself: installing an upstream release would replace this build and
+  drop the Logitech driver. You will be told when one is out.
+
+## Devices and protocols covered
+
+| Connection | How it is found | Protocol |
+|---|---|---|
+| Logi Bolt receiver (C548) | Bolt pairing registers: wireless PID, type, unit serial, codename | HID++ 2.0 devices |
+| Unifying receiver (C52B, C532) | Unifying pairing registers (`0xB5` 2N/3N/4N): WPID, type, serial, name | HID++ 2.0 and 1.0 devices |
+| Lightspeed receivers (C539, C53A, C53D, C53F, C541, C545, C547, C54D) | Unifying-style pairing registers, ping fallback | HID++ 2.0 |
+| Nano receivers (C51A, C51B, C521, C525, C526, C529, C52E, C52F, C531, C534, C537, C53E) | Unifying-style registers when present, else a ping of slots 1–6 | HID++ 1.0 and 2.0 |
+| 27 MHz cordless receivers (C50E, C512, C513, C517) | ping of slots 1–4 | HID++ 1.0 where the receiver exposes it |
+| Any other Logitech `C5xx` receiver | ping of slots 1–6, read-only | either |
+| Wired USB mice/keyboards (G series, MX wired) | HID++ ping at device index 0xFF (then 0x00) | either |
+| Bluetooth (classic and Low Energy) | HID++ collection `FF00/0002` or `FF43/0202` | HID++ 2.0 |
+
+Each device paired to a receiver gets its own row in Bridge, named by the
+device itself (HID++ 2.0 `0x0005`) or by the receiver's pairing record.
+
+**Battery** — HID++ 2.0: Unified Battery `0x1004` (percentage or level),
+Battery Status `0x1000`, Battery Voltage `0x1001` (voltage mapped to a
+percentage). HID++ 1.0: register `0x0D` (percentage) and `0x07` (level),
+with charging state.
+
+**DPI** — HID++ 2.0: Extended Adjustable DPI `0x2202` (checked against the
+sensor's DPI ranges) and Adjustable DPI `0x2201` (checked against its DPI
+list). HID++ 1.0: the sensor-resolution register `0x63` is *read* when it
+holds a plausible value; writing it is off unless you set
+`OPENMOUSE_LOGITECH_LEGACY_DPI_WRITE=1` (experimental; the old value is
+restored if the mouse does not keep the new one).
+
+**Polling rate** — Extended Report Rate `0x8061` (125 Hz–8 kHz, checked
+against the rates the current connection lists) and Report Rate `0x8060`
+(1–8 ms intervals, checked against the device's list).
+
+## Legacy coverage and its limits
+
+- SetPoint / "Mouse and Keyboard Settings"-era devices (HID++ 1.0) behind
+  Unifying and Nano receivers: listed, named, battery read from registers
+  `0x0D`/`0x07`. DPI is read-only by default (above). Polling rate cannot be
+  changed over HID++ 1.0 here.
+- Receivers without pairing registers (early Nano, 27 MHz) are listed by
+  pinging each slot, which is read-only but finds only devices that are
+  awake. A sleeping mouse appears once it is moved.
+- 27 MHz receivers: many of them expose no HID++ interface at all; those
+  stay listed (as before) by USB vendor id only, with no battery.
+- Devices whose receiver or interface has no HID++ collection (some very
+  old cordless sets, non-HID++ webcams, headsets on other protocols) are
+  not reachable by this driver.
+- Name lookups for asleep HID++ 1.0 devices rely on the receiver's
+  records; on a receiver without them the row reads "Logitech Device".
+
+## Safety
+
+- A write goes out only after the device confirmed the feature (HID++ 2.0
+  root lookup) or register (HID++ 1.0 read), and only with a value the
+  device listed as supported. Every write is read back; a mismatch is
+  reported as an error.
+- Receivers are only read: pairing records and pings. The driver never
+  writes receiver registers (no pairing, unpairing, or notification
+  changes).
+- Devices the driver does not recognise are handled read-only, and
+  settings it cannot apply natively go to the Node helper.
+- Bridge uses its own HID++ software id (0xB), so it does not take replies
+  meant for the Linux kernel driver or other tools.
+- `OPENMOUSE_LOGITECH_NATIVE=0` turns the native driver off entirely.
+
+## Known gaps
+
+- Not run on real hardware, nor on Windows or Omarchy themselves: both
+  binaries were cross-compiled on Linux (aarch64) and only checked to build
+  and link. The Windows build is not code-signed, so SmartScreen will warn.
+- LightForce switch mode is read and written by the Node helper only, and
+  is read only when exactly one Logitech pointing device is listed.
+- No onboard-profile editing, button remapping, lighting, SmartShift or
+  other OpenLogi features: Bridge's profiles hold DPI and polling rate.
+- HID++ 1.0 report rate and legacy DPI writes (see above).
+- The upstream panel (openmouse.app) still drives Logitech devices over
+  WebHID when it is open; Bridge steps aside while a panel session holds
+  the devices, as before.

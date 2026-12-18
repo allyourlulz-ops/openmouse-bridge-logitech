@@ -412,7 +412,7 @@ fn receiver_register(receiver: &Receiver, sub: u8, address: u8, params: &[u8]) -
             let data = match receiver.registers {
                 ReceiverRegisters::None => None,
                 ReceiverRegisters::Unifying => unifying_record(receiver, register),
-                ReceiverRegisters::Bolt => bolt_record(receiver, register),
+                ReceiverRegisters::Bolt => bolt_record(receiver, register, params[1]),
             };
             match (data, receiver.registers) {
                 (Some(data), _) => long(INDEX, sub, address, &data),
@@ -447,7 +447,7 @@ fn unifying_record(receiver: &Receiver, register: u8) -> Option<Vec<u8>> {
     })
 }
 
-fn bolt_record(receiver: &Receiver, register: u8) -> Option<Vec<u8>> {
+fn bolt_record(receiver: &Receiver, register: u8, chunk: u8) -> Option<Vec<u8>> {
     let base = register & 0xf0;
     let slot = register & 0x0f;
     let pairing = receiver.slots.get(&slot)?;
@@ -458,9 +458,15 @@ fn bolt_record(receiver: &Receiver, register: u8) -> Option<Vec<u8>> {
             data.extend_from_slice(&pairing.serial);
             data
         }
+        // The codename in chunks: 13 bytes after the length, then 14 more.
+        0x60 if chunk == 2 => {
+            let mut data = vec![register, 0x02];
+            data.extend(pairing.name.as_bytes().iter().skip(13).take(14));
+            data
+        }
         0x60 => {
             let mut data = vec![register, 0x01, u8::try_from(pairing.name.len()).unwrap()];
-            data.extend_from_slice(pairing.name.as_bytes());
+            data.extend(pairing.name.as_bytes().iter().take(13));
             data
         }
         _ => return None,

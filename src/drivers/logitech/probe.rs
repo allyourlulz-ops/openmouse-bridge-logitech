@@ -858,7 +858,6 @@ pub(crate) fn dpi_ranges_allow(ranges: &[DpiRange], value: u16) -> bool {
         DpiRange::Stepped { from, to, step } => {
             (from..=to).contains(&value) && (value == to || step == 0 || (value - from) % step == 0)
         }
-        _ => false,
     })
 }
 

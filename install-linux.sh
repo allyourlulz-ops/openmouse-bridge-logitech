@@ -220,10 +220,9 @@ SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", PROGRAM="/bin/sh /etc/udev/openmouse-bri
 KERNEL=="uinput", MODE="0660", TAG+="uaccess", OPTIONS+="static_node=uinput"
 # Macro trigger keys: Bridge grabs the keyboard events a Logitech mouse sends.
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="046d", PROGRAM="/bin/sh /etc/udev/openmouse-bridge-is-mouse %S%p", @ACCESS@
-# Logitech build: every Logitech hidraw node over USB or Bluetooth, for the
-# native HID++ driver (receivers, Bluetooth mice and keyboards included).
-SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", @ACCESS@
-SUBSYSTEM=="hidraw", KERNELS=="0005:046D:*", @ACCESS@
+# Logitech build: every Logitech hidraw node over USB (bus 0003) or Bluetooth
+# (bus 0005), for the native HID++ driver (receivers and keyboards included).
+SUBSYSTEM=="hidraw", KERNELS=="0003:046D:*|0005:046D:*", @ACCESS@
 OPENMOUSE_UDEV_RULE
 }
 

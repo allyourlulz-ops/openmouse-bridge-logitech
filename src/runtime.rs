@@ -551,7 +551,7 @@ async fn check_for_updates(install_automatically: bool, events: &SyncSender<Upda
     match updater::check_for_update().await {
         Ok(Some(update))
             if install_automatically
-                && !crate::logitech_build()
+                && !openmouse_bridge::logitech_build()
                 && update.manual_download_url().is_none() =>
         {
             install_update(update, events).await

@@ -4283,4 +4283,45 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn native_logitech_devices_are_read_one_by_one() {
+        let detected = |id: &str, name: &str| drivers::DetectedMouse {
+            device_id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        };
+        let native = |id: &str| id.starts_with("Logitech:N");
+        // Each device behind a receiver is its own row; a profile's Logitech
+        // id the native driver does not list would read one of them twice.
+        assert_eq!(
+            merge_detected_mice_with(
+                vec![
+                    ("Logitech:G Pro".to_owned(), "G Pro".to_owned()),
+                    ("Logitech:N1".to_owned(), "MX Master 3S".to_owned()),
+                    ("Razer:V3".to_owned(), "Viper".to_owned()),
+                ],
+                &[
+                    detected("Logitech:N1", "MX Master 3S"),
+                    detected("Logitech:N2", "M705"),
+                    detected("Razer:AB", "Viper")
+                ],
+                native,
+            ),
+            vec![
+                ("Logitech:N1".to_owned(), "MX Master 3S".to_owned()),
+                ("Razer:V3".to_owned(), "Viper".to_owned()),
+                ("Logitech:N2".to_owned(), "M705".to_owned()),
+            ]
+        );
+        // Without native devices, Logitech merges by brand as before.
+        assert_eq!(
+            merge_detected_mice_with(
+                vec![("Logitech:G Pro".to_owned(), "G Pro".to_owned())],
+                &[detected("Logitech:c547", "USB Receiver")],
+                native,
+            ),
+            vec![("Logitech:G Pro".to_owned(), "G Pro".to_owned())]
+        );
+    }
 }

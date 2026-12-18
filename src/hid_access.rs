@@ -34,10 +34,9 @@ SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", PROGRAM="/bin/sh /etc/udev/openmouse-bri
 KERNEL=="uinput", MODE="0660", TAG+="uaccess", OPTIONS+="static_node=uinput"
 # Macro trigger keys: Bridge grabs the keyboard events a Logitech mouse sends.
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="046d", PROGRAM="/bin/sh /etc/udev/openmouse-bridge-is-mouse %S%p", @ACCESS@
-# Logitech build: every Logitech hidraw node over USB or Bluetooth, for the
-# native HID++ driver (receivers, Bluetooth mice and keyboards included).
-SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", @ACCESS@
-SUBSYSTEM=="hidraw", KERNELS=="0005:046D:*", @ACCESS@
+# Logitech build: every Logitech hidraw node over USB (bus 0003) or Bluetooth
+# (bus 0005), for the native HID++ driver (receivers and keyboards included).
+SUBSYSTEM=="hidraw", KERNELS=="0003:046D:*|0005:046D:*", @ACCESS@
 "#;
 
 /// Access for the user at the seat only, through an ACL logind (or elogind)
@@ -465,10 +464,23 @@ mod tests {
     fn hidraw_line(rule: &str) -> &str {
         let lines: Vec<&str> = rule
             .lines()
-            .filter(|line| line.starts_with(r#"SUBSYSTEM=="hidraw""#))
+            .filter(|line| line.starts_with(r#"SUBSYSTEM=="hidraw""#) && line.contains("PROGRAM="))
             .collect();
         assert_eq!(lines.len(), 1, "{rule}");
         lines[0]
+    }
+
+    #[test]
+    fn the_logitech_build_reaches_every_logitech_hidraw_node() {
+        let rule = RULE_TEMPLATE.replace("@ACCESS@", SEAT_ACCESS);
+        let logitech: Vec<&str> = rule
+            .lines()
+            .filter(|line| line.starts_with(r#"SUBSYSTEM=="hidraw""#) && !line.contains("PROGRAM="))
+            .collect();
+        assert_eq!(
+            logitech,
+            [r#"SUBSYSTEM=="hidraw", KERNELS=="0003:046D:*|0005:046D:*", TAG+="uaccess""#]
+        );
     }
 
     #[test]

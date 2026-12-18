@@ -1,5 +1,10 @@
 # OpenMouse Bridge
 
+> **Logitech build (1.0.5-logi.1).** This tree adds a native Logitech HID++
+> driver built on OpenLogi's HID++ crates. See
+> [packaging/README-LOGITECH.md](packaging/README-LOGITECH.md) and the
+> third-party notice at the end of this file.
+
 > [!WARNING]
 > **Work in progress.** This is the new OpenMouse Bridge,
 > rebuilt on [GPUI](https://www.gpui.rs/). It is version 1.0.0 and not released yet. See
@@ -356,7 +361,8 @@ the same rule (`/etc/udev/rules.d/69-openmouse-bridge.rules`, plus its helper
 `/etc/udev/openmouse-bridge-is-mouse`) through `pkexec`, the desktop's password
 prompt, and applies it to plugged-in devices.
 
-The rule is not a list of vendors. It gives the signed-in user (udev's
+The rule is not a list of vendors (the Logitech build adds one: every
+Logitech hidraw node over USB or Bluetooth, for its native HID++ driver). It gives the signed-in user (udev's
 `uaccess`, not world-readable) every hidraw node of any USB device that has a
 mouse interface, meaning a boot-protocol mouse or a report descriptor with a
 Generic Desktop Mouse collection. That includes the vendor interface where
@@ -375,3 +381,26 @@ the release stops before building. Windows signing
 is automatic when the repository has `WINDOWS_CERTIFICATE_BASE64` and
 `WINDOWS_CERTIFICATE_PASSWORD` secrets; unsigned development builds continue
 to work without those secrets.
+
+## Third-party notice (Logitech build)
+
+The native Logitech driver (`src/drivers/logitech.rs`, `src/drivers/logitech/`)
+is built on crates from **OpenLogi** by AprilNEA
+(<https://github.com/AprilNEA/OpenLogi>, commit
+`6b64b209868fa2aa52d3ecbf0236407bdbd591f2`), vendored unmodified except their
+`Cargo.toml` manifests under `vendor/openlogi/`:
+
+- `openlogi-hidpp`: OpenLogi's fork of the `hidpp` crate by Lukas Schulte
+  Pelkum (<https://github.com/lus/logy>). Licensed **0BSD**; see
+  `vendor/openlogi/openlogi-hidpp/LICENSE`.
+- `openlogi-hidpp-derive` and `openlogi-device-registry`: licensed
+  **MIT OR Apache-2.0**; see `vendor/openlogi/LICENSE-MIT` and
+  `vendor/openlogi/LICENSE-APACHE`.
+
+Bridge's own Windows HID++ collection pairing follows the approach OpenLogi's
+`openlogi-hid` transport documents (same licence). No code from GPL projects
+(Solaar, libratbag) is included; USB product ids come from public USB id
+lists, and register layouts from Logitech's published HID++ documentation.
+
+`vendor/gpui-pre-windows` is GPUI's Windows backend (Apache-2.0, see its
+`LICENSE-APACHE`), patched to compile its shaders at run time.
