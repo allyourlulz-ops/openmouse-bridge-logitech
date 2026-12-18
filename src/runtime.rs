@@ -549,11 +549,7 @@ fn run_server(
 async fn check_for_updates(install_automatically: bool, events: &SyncSender<UpdateEvent>) {
     let _ = events.try_send(UpdateEvent::Checking);
     match updater::check_for_update().await {
-        Ok(Some(update))
-            if install_automatically
-                && !openmouse_bridge::logitech_build()
-                && update.manual_download_url().is_none() =>
-        {
+        Ok(Some(update)) if install_automatically && update.manual_download_url().is_none() => {
             install_update(update, events).await
         }
         Ok(Some(update)) => {

@@ -1,0 +1,285 @@
+name: Sync, build and release
+
+# The Logitech build follows upstream by itself. Every day (and on demand) it
+# merges upstream OpenMouse Bridge's main and refreshes the vendored OpenLogi
+# crates. When either changed it runs the tests, builds Windows and Linux, and
+# publishes a release with the latest.json the in-app updater reads. Main only
+# moves to the merged state after that release exists. A merge conflict, a
+# failed test or a failed build stops the run: nothing is published and main
+# stays where it was.
+on:
+  schedule:
+    # Daily at 07:17 UTC (02:17 EST / 03:17 EDT).
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Build and release even when neither upstream changed"
+        type: boolean
+        default: false
+      skip_openlogi:
+        description: "Keep the vendored OpenLogi crates as they are"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-build-release
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: always
+  # Keep in sync with upstream's release.yml (NATIVE_HID_NODE_VERSION).
+  NATIVE_HID_NODE_VERSION: v24.18.1
+  CANDIDATE_BRANCH: sync/candidate
+
+jobs:
+  sync:
+    name: Merge upstreams
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release: ${{ steps.sync.outputs.release }}
+      version: ${{ steps.sync.outputs.version }}
+      changed: ${{ steps.sync.outputs.changed }}
+      candidate: ${{ steps.push.outputs.candidate }}
+      base: ${{ steps.base.outputs.base }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+      - id: base
+        run: echo "base=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Merge OpenMouse Bridge and refresh OpenLogi
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force || false }}
+          SKIP_OPENLOGI: ${{ inputs.skip_openlogi || false }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          version="$(python3 scripts/logi_tree.py info | cut -d' ' -f1)"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            export RELEASED=true
+          else
+            export RELEASED=false
+          fi
+          scripts/sync-upstreams.sh
+      - name: Push the candidate
+        id: push
+        if: steps.sync.outputs.release == 'true'
+        run: |
+          set -euo pipefail
+          git push --force origin "HEAD:refs/heads/$CANDIDATE_BRANCH"
+          echo "candidate=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Summary
+        run: |
+          {
+            echo "### ${{ steps.sync.outputs.release == 'true' && 'Releasing' || 'Nothing new' }} ${{ steps.sync.outputs.version }}"
+            echo
+            sed -n 's/^\(OPENMOUSE_BRIDGE_SHA\|OPENLOGI_SHA\)=/- \1 /p' packaging/logitech/upstreams.env
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    name: Test (ubuntu x86_64)
+    needs: sync
+    if: needs.sync.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.sync.outputs.candidate }}
+          persist-credentials: false
+      - name: Install Linux HID and GUI dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential clang cmake pkg-config libudev-dev libssl-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev libgl1-mesa-dev libfontconfig-dev libfreetype-dev libasound2-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: logi-test
+      - name: cargo test
+        run: cargo test --locked
+      - name: Script checks
+        run: |
+          bash -n install-linux.sh scripts/*.sh packaging/logitech/package.sh
+          node --test scripts/*.test.mjs
+
+  windows:
+    name: Build Windows x64
+    needs: sync
+    if: needs.sync.outputs.release == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.sync.outputs.candidate }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: logi-windows
+      # GPUI's Windows backend is the vendored, patched copy
+      # (vendor/gpui-pre-windows): it compiles its shaders at run time with
+      # d3dcompiler_47.dll, so no fxc.exe step is involved here either.
+      - name: Build
+        run: cargo build --release --locked
+      - name: Check the binary
+        shell: pwsh
+        run: |
+          $exe = Get-Item target/release/openmouse-bridge.exe
+          Write-Host "$($exe.Name): $($exe.Length) bytes"
+          if ($exe.Length -lt 1MB) { throw "openmouse-bridge.exe is suspiciously small" }
+          $patched = Select-String -Path vendor/gpui-pre-windows/build.rs -Pattern "compiled at run time" -Quiet
+          if (-not $patched) { throw "the runtime-shader patch in vendor/gpui-pre-windows is gone" }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: bin-windows
+          path: target/release/openmouse-bridge.exe
+          if-no-files-found: error
+
+  linux:
+    name: Build Linux x64 (ubuntu 22.04)
+    needs: sync
+    if: needs.sync.outputs.release == 'true'
+    # The oldest runner image on offer, so the binary runs on any distro whose
+    # glibc is at least as new (Arch/Omarchy always is), as upstream does.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.sync.outputs.candidate }}
+          persist-credentials: false
+      - name: Install Linux HID and GUI dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential clang cmake pkg-config libudev-dev libssl-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev libgl1-mesa-dev libfontconfig-dev libfreetype-dev libasound2-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: logi-linux
+      - name: Build
+        run: cargo build --release --locked
+      - name: Check the binary
+        run: |
+          set -euo pipefail
+          file target/release/openmouse-bridge
+          # Every shared library it needs must resolve here.
+          ! ldd target/release/openmouse-bridge | grep 'not found'
+          # Highest glibc symbol version it needs (22.04 ships 2.35).
+          objdump -T target/release/openmouse-bridge | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
+      - uses: actions/upload-artifact@v6
+        with:
+          name: bin-linux
+          path: target/release/openmouse-bridge
+          if-no-files-found: error
+
+  release:
+    name: Package and publish
+    needs: [sync, test, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.sync.outputs.version }}
+      CANDIDATE: ${{ needs.sync.outputs.candidate }}
+      BASE: ${{ needs.sync.outputs.base }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.sync.outputs.candidate }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: native-hid/package-lock.json
+      - uses: actions/download-artifact@v7
+        with:
+          path: bins
+      - name: Prepare the Node.js helper and runtimes
+        run: |
+          set -euo pipefail
+          npm ci --prefix native-hid --omit=dev
+          rm -rf native-hid/node_modules/.bin
+          curl -fsSL --retry 5 --retry-delay 5 --retry-max-time 120 -o node-win.zip \
+            "https://nodejs.org/dist/$NATIVE_HID_NODE_VERSION/node-$NATIVE_HID_NODE_VERSION-win-x64.zip"
+          curl -fsSL --retry 5 --retry-delay 5 --retry-max-time 120 -o node-linux.tar.xz \
+            "https://nodejs.org/dist/$NATIVE_HID_NODE_VERSION/node-$NATIVE_HID_NODE_VERSION-linux-x64.tar.xz"
+          curl -fsSL --retry 5 --retry-delay 5 --retry-max-time 120 -o SHASUMS256.txt \
+            "https://nodejs.org/dist/$NATIVE_HID_NODE_VERSION/SHASUMS256.txt"
+          grep -E " node-$NATIVE_HID_NODE_VERSION-(win-x64\.zip|linux-x64\.tar\.xz)$" SHASUMS256.txt \
+            | sed -e "s/node-$NATIVE_HID_NODE_VERSION-win-x64.zip/node-win.zip/" \
+                  -e "s/node-$NATIVE_HID_NODE_VERSION-linux-x64.tar.xz/node-linux.tar.xz/" \
+            | sha256sum -c -
+      - name: Package
+        run: |
+          set -euo pipefail
+          test "$(python3 scripts/logi_tree.py info | cut -d' ' -f1)" = "$VERSION"
+          chmod +x bins/bin-linux/openmouse-bridge
+          PLATFORM_ZIPS=1 packaging/logitech/package.sh \
+            bins/bin-windows/openmouse-bridge.exe bins/bin-linux/openmouse-bridge \
+            native-hid node-win.zip node-linux.tar.xz
+          ls -l dist
+      - name: Check the packages
+        run: |
+          set -euo pipefail
+          zip="dist/OpenMouseBridge-Logitech-$VERSION.zip"
+          unzip -l "$zip" | grep -E "OpenMouseBridge-Logitech-$VERSION/windows-x64/openmouse-bridge\.exe$"
+          unzip -l "$zip" | grep -E "OpenMouseBridge-Logitech-$VERSION/linux-x64-omarchy/openmouse-bridge$"
+          for asset in openmouse-bridge-windows-x64-full.zip openmouse-bridge-linux-x64-full.zip; do
+            unzip -l "dist/$asset" | grep -E " DM-Sans-OFL\.txt$"
+            unzip -l "dist/$asset" | grep -E " native-hid/src/apply\.mjs$"
+            unzip -l "dist/$asset" | grep -E " native-hid/node_modules/@openmouse/protocol/package\.json$"
+            entries="$(unzip -Z1 "dist/$asset" | wc -l)"
+            echo "$asset: $entries entries"
+            test "$entries" -le 8192
+          done
+          unzip -l dist/openmouse-bridge-windows-x64-full.zip | grep -E " openmouse-bridge\.exe$"
+          unzip -l dist/openmouse-bridge-windows-x64-full.zip | grep -E " native-hid/node/node\.exe$"
+          unzip -l dist/openmouse-bridge-linux-x64-full.zip | grep -E " openmouse-bridge$"
+          unzip -l dist/openmouse-bridge-linux-x64-full.zip | grep -E " native-hid/node/bin/node$"
+      - name: Write latest.json and the release notes
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          node scripts/make-latest-json.mjs "$VERSION" "$GITHUB_REPOSITORY" dist release
+          cat release/latest.json
+      - name: Publish the release, then move main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Main must still be where this run started, or the merge is stale.
+          remote_main="$(git ls-remote origin refs/heads/main | cut -f1)"
+          if [ "$remote_main" != "$BASE" ]; then
+            echo "::error::main moved from $BASE to $remote_main during the run; not publishing"
+            exit 1
+          fi
+          tag="v$VERSION"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::release $tag already exists"
+            exit 1
+          fi
+          gh release create "$tag" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$CANDIDATE" \
+            --title "OpenMouse Bridge (Logitech build) $VERSION" \
+            --notes-file release/notes.md \
+            --latest \
+            "dist/OpenMouseBridge-Logitech-$VERSION.zip" \
+            "dist/OpenMouseBridge-Logitech-$VERSION.zip.sha256" \
+            dist/openmouse-bridge-windows-x64-full.zip \
+            dist/openmouse-bridge-windows-x64-full.zip.sha256 \
+            dist/openmouse-bridge-linux-x64-full.zip \
+            dist/openmouse-bridge-linux-x64-full.zip.sha256 \
+            release/latest.json
+          # Fast-forward only: fails rather than overwrite anything newer.
+          git push origin "$CANDIDATE:refs/heads/main"
+          git push origin --delete "$CANDIDATE_BRANCH" || true
+          echo "Released $tag: https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag" >> "$GITHUB_STEP_SUMMARY"

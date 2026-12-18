@@ -5,6 +5,23 @@ the version in `Cargo.toml` and the release tag. The release workflow
 publishes the entry as the release notes and in `latest.json` (what Bridge's
 update check shows), and refuses to release a version without one.
 
+## 1.0.5-logi.3
+
+### New
+
+- Updates come from this build's own releases
+  (<https://github.com/allyourlulz-ops/openmouse-bridge-logitech/releases>),
+  which merge upstream OpenMouse Bridge and refresh OpenLogi's HID++ crates
+  automatically. They install the way upstream's do: downloaded in the
+  background, checked against the SHA-256 in `latest.json`, and swapped in on
+  restart (Windows portable folder and Linux `install-linux.sh` installs).
+- `install-linux.sh` without `--local` downloads this build's Linux package.
+
+### Changes
+
+- Bridge no longer checks upstream's update feed: an upstream release would
+  replace this build and remove the Logitech driver.
+
 ## 1.0.5-logi.2
 
 ### New

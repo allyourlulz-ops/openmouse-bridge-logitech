@@ -1,9 +1,9 @@
 # OpenMouse Bridge
 
-> **Logitech build (1.0.5-logi.2).** This tree adds a native Logitech HID++
-> driver built on OpenLogi's HID++ crates. See
-> [packaging/README-LOGITECH.md](packaging/README-LOGITECH.md) and the
-> third-party notice at the end of this file.
+> **Logitech build** (unofficial; see [.github/README.md](.github/README.md)).
+> This tree adds a native Logitech HID++ driver built on OpenLogi's HID++
+> crates. See [packaging/README-LOGITECH.md](packaging/README-LOGITECH.md)
+> and the third-party notice at the end of this file.
 
 > [!WARNING]
 > **Work in progress.** This is the new OpenMouse Bridge,
@@ -386,9 +386,10 @@ to work without those secrets.
 
 The native Logitech driver (`src/drivers/logitech.rs`, `src/drivers/logitech/`)
 is built on crates from **OpenLogi** by AprilNEA
-(<https://github.com/AprilNEA/OpenLogi>, commit
-`6b64b209868fa2aa52d3ecbf0236407bdbd591f2`), vendored unmodified except their
-`Cargo.toml` manifests under `vendor/openlogi/`:
+(<https://github.com/AprilNEA/OpenLogi>, at the commit
+`packaging/logitech/upstreams.env` records), vendored unmodified except their
+`Cargo.toml` manifests under `vendor/openlogi/` (`scripts/sync-openlogi.sh`
+refreshes them):
 
 - `openlogi-hidpp`: OpenLogi's fork of the `hidpp` crate by Lukas Schulte
   Pelkum (<https://github.com/lus/logy>). Licensed **0BSD**; see

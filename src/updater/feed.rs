@@ -15,6 +15,15 @@
 //!
 //! The same shape OpenMouse Desktop publishes. It is a release asset, so
 //! `releases/latest/download/latest.json` always names the newest release.
+//!
+//! Logitech build: the feed is this build's own release feed
+//! (allyourlulz-ops/openmouse-bridge-logitech), never upstream's. Upstream
+//! releases lack the native Logitech driver, so installing one would quietly
+//! remove it; the build's release workflow merges upstream instead and
+//! publishes `<upstream>-logi.<N>`. Its `windows-x86_64` and `linux-x86_64`
+//! assets are the flat `-full` zips (Bridge, `native-hid`, licences), which a
+//! portable folder or an `install-linux.sh` install swaps in with the same
+//! transaction upstream uses to finish a stub install.
 
 use std::{collections::HashMap, path::PathBuf};
 
@@ -24,12 +33,12 @@ use serde::Deserialize;
 
 /// The newest release's `latest.json`.
 pub(super) const LATEST_JSON_URL: &str =
-    "https://github.com/OpenMouse-Project/OpenMouse-Bridge/releases/latest/download/latest.json";
+    "https://github.com/allyourlulz-ops/openmouse-bridge-logitech/releases/latest/download/latest.json";
 /// Overrides [`LATEST_JSON_URL`], to test against a local fake release.
 pub(super) const FEED_URL_ENV: &str = "OPENMOUSE_BRIDGE_UPDATE_FEED_URL";
 /// Where to send someone whose install Bridge cannot replace by itself.
 pub(super) const RELEASES_PAGE: &str =
-    "https://github.com/OpenMouse-Project/OpenMouse-Bridge/releases/latest";
+    "https://github.com/allyourlulz-ops/openmouse-bridge-logitech/releases/latest";
 /// The largest asset Bridge will download (the AppImage is the biggest).
 pub(super) const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -55,14 +64,26 @@ pub(super) struct FeedAsset {
 pub(super) enum InstallKind {
     /// Installed by `OpenMouse-Bridge-windows-x64-setup.exe` (or a zip that
     /// the installer can take over in place): run the new installer silently.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// Not used by the Logitech build, which ships no installer (see
+    /// [`InstallKind::WindowsZip`]).
+    #[allow(dead_code)]
     WindowsInstaller,
     /// A signed `.app` bundle: swap in the new bundle from the app zip.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     MacBundle,
-    /// An AppImage: replace the file at `$APPIMAGE`.
+    /// An AppImage: replace the file at `$APPIMAGE`. The Logitech build
+    /// publishes no AppImage, so its key is one the feed never carries and an
+    /// AppImage someone built from this source gets a manual offer.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     LinuxAppImage { path: PathBuf },
+    /// Logitech build: a portable Windows folder (Bridge next to its
+    /// `native-hid`): swap in the files of the `-full` zip.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    WindowsZip,
+    /// Logitech build: an extracted or `install-linux.sh` Linux install
+    /// (Bridge next to its `native-hid`): swap in the files of the `-full` zip.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    LinuxZip,
 }
 
 impl InstallKind {
@@ -71,24 +92,47 @@ impl InstallKind {
         match self {
             Self::WindowsInstaller => "windows-x86_64",
             Self::MacBundle => "darwin-universal",
-            Self::LinuxAppImage { .. } => "linux-x86_64",
+            Self::LinuxAppImage { .. } => "linux-x86_64-appimage",
+            Self::WindowsZip => "windows-x86_64",
+            Self::LinuxZip => "linux-x86_64",
         }
     }
 }
 
 /// How this install updates, or `None` when it cannot update itself (a bare
-/// binary on macOS, an extracted tarball on Linux): those get a link to the
-/// release page instead.
+/// binary without its `native-hid` folder, a non-x86_64 build): those get a
+/// link to the release page instead.
+///
+/// Logitech build: Windows and Linux installs are the portable `-full` zip
+/// layout, never upstream's installer, so they update by swapping files.
 pub(super) fn current_install_kind() -> Option<InstallKind> {
     #[cfg(target_os = "windows")]
-    return Some(InstallKind::WindowsInstaller);
+    return std::env::current_exe()
+        .ok()
+        .and_then(|executable| portable_kind(&executable, InstallKind::WindowsZip));
     #[cfg(target_os = "macos")]
     return crate::platform::bundle_root().map(|_| InstallKind::MacBundle);
     #[cfg(target_os = "linux")]
-    return appimage_path(std::env::var_os("APPIMAGE"))
-        .map(|path| InstallKind::LinuxAppImage { path });
+    return match appimage_path(std::env::var_os("APPIMAGE")) {
+        Some(path) => Some(InstallKind::LinuxAppImage { path }),
+        None => std::env::current_exe()
+            .ok()
+            .and_then(|executable| portable_kind(&executable, InstallKind::LinuxZip)),
+    };
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     None
+}
+
+/// `kind` when `executable` sits in a full portable install (its
+/// `native-hid` folder beside it) built for the only architecture the
+/// Logitech release ships, x86_64; otherwise `None`.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+fn portable_kind(executable: &std::path::Path, kind: InstallKind) -> Option<InstallKind> {
+    if !cfg!(target_arch = "x86_64") {
+        return None;
+    }
+    let directory = executable.parent()?;
+    directory.join("native-hid").is_dir().then_some(kind)
 }
 
 /// The AppImage this process runs from: the runtime sets `$APPIMAGE` to the
@@ -183,10 +227,9 @@ mod tests {
         }
     }
 
+    /// The Linux install the Logitech build updates: its portable zip layout.
     fn appimage() -> InstallKind {
-        InstallKind::LinuxAppImage {
-            path: "/opt/OpenMouse-Bridge.AppImage".into(),
-        }
+        InstallKind::LinuxZip
     }
 
     #[test]
@@ -281,6 +324,131 @@ mod tests {
             "windows-x86_64"
         );
         assert_eq!(InstallKind::MacBundle.platform_key(), "darwin-universal");
-        assert_eq!(appimage().platform_key(), "linux-x86_64");
+        // The Logitech release (scripts/logi/make-latest-json.mjs) publishes
+        // the -full zips under these two keys, and no AppImage.
+        assert_eq!(InstallKind::WindowsZip.platform_key(), "windows-x86_64");
+        assert_eq!(InstallKind::LinuxZip.platform_key(), "linux-x86_64");
+        let image = InstallKind::LinuxAppImage {
+            path: "/opt/OpenMouse-Bridge.AppImage".into(),
+        };
+        assert_eq!(image.platform_key(), "linux-x86_64-appimage");
+    }
+
+    #[test]
+    fn the_feed_is_this_builds_own_release_never_upstreams() {
+        assert_eq!(
+            LATEST_JSON_URL,
+            "https://github.com/allyourlulz-ops/openmouse-bridge-logitech/releases/latest/download/latest.json"
+        );
+        assert!(RELEASES_PAGE.starts_with(
+            "https://github.com/allyourlulz-ops/openmouse-bridge-logitech/"
+        ));
+        assert!(!LATEST_JSON_URL.contains("OpenMouse-Project"));
+    }
+
+    #[test]
+    fn logi_versions_compare_by_their_full_version() {
+        let url = "https://github.com/x/openmouse-bridge-linux-x64-full.zip";
+        let kind = InstallKind::LinuxZip;
+        let at = |version: &str| feed(version, &[("linux-x86_64", url)]);
+        // The next build of the same upstream release is an update ...
+        assert!(matches!(
+            offer(&at("1.0.5-logi.4"), "1.0.5-logi.3", Some(&kind)).unwrap(),
+            Offer::Install { ref version, .. } if version.to_string() == "1.0.5-logi.4"
+        ));
+        // ... numerically, not as text.
+        assert!(matches!(
+            offer(&at("1.0.5-logi.10"), "1.0.5-logi.9", Some(&kind)).unwrap(),
+            Offer::Install { .. }
+        ));
+        // A build on a newer upstream release is an update.
+        assert!(matches!(
+            offer(&at("1.0.6-logi.4"), "1.0.5-logi.3", Some(&kind)).unwrap(),
+            Offer::Install { .. }
+        ));
+        // The same build, and older ones, are not.
+        assert_eq!(
+            offer(&at("1.0.5-logi.3"), "1.0.5-logi.3", Some(&kind)).unwrap(),
+            Offer::None
+        );
+        assert_eq!(
+            offer(&at("1.0.5-logi.2"), "1.0.5-logi.3", Some(&kind)).unwrap(),
+            Offer::None
+        );
+        // Comparing with the full version: the upstream base release (1.0.5)
+        // would sort above 1.0.5-logi.N, but this feed never carries one.
+        assert!(matches!(
+            offer(&at("1.0.5"), "1.0.5-logi.3", Some(&kind)).unwrap(),
+            Offer::Install { .. }
+        ));
+    }
+
+    #[test]
+    fn each_portable_install_takes_its_own_platforms_zip() {
+        let feed = feed(
+            "1.0.5-logi.4",
+            &[
+                ("windows-x86_64", "https://github.com/x/openmouse-bridge-windows-x64-full.zip"),
+                ("linux-x86_64", "https://github.com/x/openmouse-bridge-linux-x64-full.zip"),
+            ],
+        );
+        let windows = offer(&feed, "1.0.5-logi.3", Some(&InstallKind::WindowsZip)).unwrap();
+        assert!(
+            matches!(windows, Offer::Install { ref asset, .. } if asset.url.ends_with("windows-x64-full.zip"))
+        );
+        let linux = offer(&feed, "1.0.5-logi.3", Some(&InstallKind::LinuxZip)).unwrap();
+        assert!(
+            matches!(linux, Offer::Install { ref asset, .. } if asset.url.ends_with("linux-x64-full.zip"))
+        );
+        // An AppImage (not published by this build) is pointed at the page.
+        let image = InstallKind::LinuxAppImage {
+            path: "/opt/OpenMouse-Bridge.AppImage".into(),
+        };
+        assert_eq!(
+            offer(&feed, "1.0.5-logi.3", Some(&image)).unwrap(),
+            Offer::Manual {
+                version: Version::parse("1.0.5-logi.4").unwrap()
+            }
+        );
+    }
+
+    #[test]
+    fn reads_the_latest_json_the_release_workflow_writes() {
+        // Written by scripts/make-latest-json.mjs (the workflow's own script).
+        let feed: Feed =
+            serde_json::from_str(include_str!("../../tests/fixtures/logi-latest.json")).unwrap();
+        assert_eq!(feed.version, "1.0.5-logi.4");
+        for kind in [InstallKind::WindowsZip, InstallKind::LinuxZip] {
+            match offer(&feed, "1.0.5-logi.3", Some(&kind)).unwrap() {
+                Offer::Install { version, asset } => {
+                    assert_eq!(version.to_string(), "1.0.5-logi.4");
+                    assert!(asset.url.starts_with(
+                        "https://github.com/allyourlulz-ops/openmouse-bridge-logitech/releases/download/v1.0.5-logi.4/"
+                    ));
+                    assert!(asset.url.ends_with("-full.zip"));
+                }
+                other => panic!("expected an install offer, got {other:?}"),
+            }
+        }
+        assert_eq!(
+            offer(&feed, "1.0.5-logi.4", Some(&InstallKind::LinuxZip)).unwrap(),
+            Offer::None
+        );
+    }
+
+    #[test]
+    fn a_portable_install_needs_its_native_hid_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "openmouse-portable-kind-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let executable = root.join("openmouse-bridge");
+        assert_eq!(portable_kind(&executable, InstallKind::LinuxZip), None);
+        std::fs::create_dir(root.join("native-hid")).unwrap();
+        let expected = cfg!(target_arch = "x86_64").then_some(InstallKind::LinuxZip);
+        assert_eq!(portable_kind(&executable, InstallKind::LinuxZip), expected);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1,0 +1,17 @@
+{
+  "version": "1.0.5-logi.4",
+  "notes": "### Upstream\n\n- Merged",
+  "pub_date": "2026-12-19T07:17:00.000Z",
+  "platforms": {
+    "windows-x86_64": {
+      "url": "https://github.com/allyourlulz-ops/openmouse-bridge-logitech/releases/download/v1.0.5-logi.4/openmouse-bridge-windows-x64-full.zip",
+      "sha256": "823a3180dad3c9c3c4dea43ab2baf9f04bac9c3a7711745ff5f702551496d735",
+      "size": 3
+    },
+    "linux-x86_64": {
+      "url": "https://github.com/allyourlulz-ops/openmouse-bridge-logitech/releases/download/v1.0.5-logi.4/openmouse-bridge-linux-x64-full.zip",
+      "sha256": "63089211fb92be56caae9c0a99e3f9bc03a7871acebdbcd9817ff9aba4fc8226",
+      "size": 6
+    }
+  }
+}

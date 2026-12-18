@@ -24,7 +24,8 @@
 #      bundled app icon, unless --no-launcher.
 set -euo pipefail
 
-REPO="OpenMouse-Project/OpenMouse-Bridge"
+# Logitech build: its own releases, which carry the native Logitech driver.
+REPO="allyourlulz-ops/openmouse-bridge-logitech"
 ASSET="openmouse-bridge-linux-x64-full.zip"
 # Releases before 1.0.0 published the full package under this name;
 # since then it is a small archive for older updaters, not a usable install.

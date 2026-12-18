@@ -9,6 +9,12 @@
 # are the official Node.js win-x64 zip and linux-x64 tar.xz. Missing helper
 # inputs (pass "-") leave the helper out: the native Logitech driver does not
 # need it.
+#
+# With PLATFORM_ZIPS=1 it also writes the two per-platform update packages
+# the in-app updater installs (see src/updater/feed.rs), each with a .sha256:
+#   dist/openmouse-bridge-windows-x64-full.zip   (windows-x64/'s files)
+#   dist/openmouse-bridge-linux-x64-full.zip     (linux-x64-omarchy/'s files)
+# They need the helper and both Node.js runtimes.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -19,13 +25,18 @@ node_win="${4:--}"
 node_linux="${5:--}"
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)"
+# shellcheck source=/dev/null
+. "$root/packaging/logitech/upstreams.env"
+upstream_version="${version%-logi.*}"
 name="OpenMouseBridge-Logitech-$version"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 out="$stage/$name"
 mkdir -p "$out/windows-x64" "$out/linux-x64-omarchy" "$out/THIRD-PARTY-LICENSES"
 
-sed "s/@VERSION@/$version/" "$root/packaging/README-LOGITECH.md" >"$out/README-LOGITECH.md"
+sed -e "s/@VERSION@/$version/g" -e "s/@UPSTREAM_VERSION@/$upstream_version/g" \
+    -e "s/@OPENMOUSE_BRIDGE_SHA@/$OPENMOUSE_BRIDGE_SHA/g" -e "s/@OPENLOGI_SHA@/$OPENLOGI_SHA/g" \
+    "$root/packaging/README-LOGITECH.md" >"$out/README-LOGITECH.md"
 cp "$root/vendor/openlogi/LICENSE-MIT" "$out/THIRD-PARTY-LICENSES/OpenLogi-LICENSE-MIT"
 cp "$root/vendor/openlogi/LICENSE-APACHE" "$out/THIRD-PARTY-LICENSES/OpenLogi-LICENSE-APACHE"
 cp "$root/vendor/openlogi/openlogi-hidpp/LICENSE" "$out/THIRD-PARTY-LICENSES/openlogi-hidpp-LICENSE-0BSD"
@@ -84,3 +95,18 @@ rm -f "$root/dist/$name.zip"
 (cd "$stage" && zip -qr -9 "$root/dist/$name.zip" "$name")
 (cd "$root/dist" && sha256sum "$name.zip" >"$name.zip.sha256")
 ls -l "$root/dist/$name.zip"
+
+if [ "${PLATFORM_ZIPS:-0}" = 1 ]; then
+    [ "$native_hid" != "-" ] && [ "$node_win" != "-" ] && [ "$node_linux" != "-" ] \
+        || { echo "PLATFORM_ZIPS=1 needs the helper and both Node.js runtimes" >&2; exit 1; }
+    for pair in "windows-x64:windows-x64" "linux-x64-omarchy:linux-x64"; do
+        folder="${pair%%:*}"
+        asset="openmouse-bridge-${pair##*:}-full.zip"
+        rm -f "$root/dist/$asset"
+        # Plain Info-ZIP entries, files at the root: the layout the updater's
+        # strict extractor and its file-swap helper expect.
+        (cd "$out/$folder" && zip -qr -9 -X "$root/dist/$asset" .)
+        (cd "$root/dist" && sha256sum "$asset" >"$asset.sha256")
+        ls -l "$root/dist/$asset"
+    done
+fi

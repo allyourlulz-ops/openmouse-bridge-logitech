@@ -1176,3 +1176,11 @@ fn stale_download_cleanup_removes_only_matching_entries() {
     assert!(elsewhere.join("precious").exists());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn stub_installs_finish_from_this_builds_own_releases() {
+    assert_eq!(
+        LATEST_RELEASE_URL,
+        "https://api.github.com/repos/allyourlulz-ops/openmouse-bridge-logitech/releases/latest"
+    );
+}

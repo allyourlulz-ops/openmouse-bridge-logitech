@@ -18,8 +18,10 @@ use sha2::{Digest, Sha256};
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
+/// Logitech build: this build's own releases (see `feed`), whose `-full` zips
+/// finish a stub install the way upstream's do.
 const LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/OpenMouse-Project/OpenMouse-Bridge/releases/latest";
+    "https://api.github.com/repos/allyourlulz-ops/openmouse-bridge-logitech/releases/latest";
 const UPDATE_URL_ENV: &str = "OPENMOUSE_BRIDGE_UPDATE_API_URL";
 const USER_AGENT: &str = "OpenMouse-Bridge-Updater";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
@@ -96,7 +98,7 @@ pub async fn check_for_update() -> Result<Option<UpdateInfo>> {
         serde_json::from_slice(&bytes).context("could not parse latest.json")?;
     let kind = feed::current_install_kind();
     Ok(
-        match feed::offer(&latest, &crate::upstream_base_version(), kind.as_ref())? {
+        match feed::offer(&latest, crate::BRIDGE_VERSION, kind.as_ref())? {
             feed::Offer::None => None,
             feed::Offer::Install { version, asset } => Some(UpdateInfo {
                 version: version.to_string(),
@@ -341,7 +343,9 @@ async fn prepare_claimed(update: &UpdateInfo) -> Result<ApplyPlan> {
             );
             verify_digest(&bytes, &asset.sha256)?;
             match kind.clone() {
-                feed::InstallKind::MacBundle => {
+                feed::InstallKind::MacBundle
+                | feed::InstallKind::WindowsZip
+                | feed::InstallKind::LinuxZip => {
                     spawn_staging(move || prepare_archive(&bytes, &version)).await
                 }
                 feed::InstallKind::WindowsInstaller => {

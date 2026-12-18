@@ -1,7 +1,9 @@
 # OpenMouse Bridge — Logitech build (@VERSION@)
 
-A private build of OpenMouse Bridge (upstream v1.0.5, commit e5945d9) with
-a native Logitech HID++ driver folded in, built on OpenLogi's HID++ crates.
+An unofficial build of OpenMouse Bridge (upstream v@UPSTREAM_VERSION@, commit
+@OPENMOUSE_BRIDGE_SHA@) with a native Logitech HID++ driver folded in, built
+on OpenLogi's HID++ crates (commit @OPENLOGI_SHA@). Source and releases:
+<https://github.com/allyourlulz-ops/openmouse-bridge-logitech>.
 
 - `windows-x64/` — Windows 10/11 x64. Run `openmouse-bridge.exe`.
 - `linux-x64-omarchy/` — Linux x86_64, made for Omarchy (Arch, Hyprland,
@@ -38,10 +40,18 @@ please report what your devices do.
   startup by Windows' own `d3dcompiler_47.dll` from source embedded in the
   binary (upstream compiles them at build time with `fxc.exe`, which cannot
   run on the Linux machine this was built on).
-- **Updates**: the version is `1.0.5-logi.2`. Bridge still checks the
-  upstream feed, but compares against 1.0.5 and never installs an update
-  by itself: installing an upstream release would replace this build and
-  drop the Logitech driver. You will be told when one is out.
+- **Updates**: the version is `@VERSION@` (`<upstream>-logi.<N>`). Bridge
+  checks this build's own releases
+  (<https://github.com/allyourlulz-ops/openmouse-bridge-logitech/releases>),
+  never upstream's: an upstream release would replace this build and drop
+  the Logitech driver. A daily job merges upstream OpenMouse Bridge and
+  refreshes the OpenLogi crates, runs the tests, and publishes a new
+  release only when something changed and everything passed. Updates
+  install the way upstream's do: downloaded, checked against the SHA-256
+  in `latest.json`, and swapped in when Bridge restarts (the Windows
+  folder you unpacked, or the Linux install `install-linux.sh` made; it
+  must be writable by you). Any other install gets a "Download" button that
+  opens the release page.
 
 - **Product pictures** in the tray panel. Each device row shows the
   device's product render, the same picture Logitech Options+ and OpenLogi

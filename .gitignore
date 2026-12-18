@@ -4,3 +4,15 @@ native-hid/node_modules
 __pycache__/
 /dist/
 /pkg/
+# Logitech build: build outputs and fetched runtimes stay out of git.
+target/
+/target-*/
+native-hid/node/
+/bins/
+/release/
+/node-win.zip
+/node-linux.tar.xz
+/SHASUMS256.txt
+*.AppImage
+.env
+.env.*

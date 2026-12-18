@@ -11,7 +11,10 @@ cd linux-x64-omarchy
 ```
 
 `--local` installs the files in this folder instead of downloading the
-upstream release. The script:
+latest release of this build (without `--local` the script downloads
+`openmouse-bridge-linux-x64-full.zip` from
+<https://github.com/allyourlulz-ops/openmouse-bridge-logitech/releases>).
+The script:
 
 - copies them to `~/.local/share/openmouse-bridge` and links
   `~/.local/bin/openmouse-bridge`;
@@ -98,6 +101,16 @@ The kernel's `hid-logitech-dj` / `hid-logitech-hidpp` drivers stay loaded;
 Bridge shares the receiver with them (it uses its own HID++ software id).
 Solaar can run at the same time, but two programs changing the same setting
 will fight; pick one for DPI.
+
+## Updates
+
+Bridge updates itself from this build's releases: it downloads the new
+`openmouse-bridge-linux-x64-full.zip`, checks its SHA-256, and swaps the
+files in `~/.local/share/openmouse-bridge` when it restarts (the same
+file swap upstream Bridge uses). That folder must be writable by you, which
+it is for the default install; a `--system` install in `/opt` is not, and
+gets a "Download" button instead. The udev rule and autostart entry are
+not touched by an update.
 
 ## Troubleshooting
 
