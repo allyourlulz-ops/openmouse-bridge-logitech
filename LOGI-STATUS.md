@@ -1,7 +1,27 @@
 # Logitech build — status notes
 
-Working tree: `/workspace/work/omb-logi` (git, local only; never pushed).
-Base: OpenMouse-Bridge e5945d9 (v1.0.5). OpenLogi: 6b64b20 (v0.9.0).
+Repository: https://github.com/allyourlulz-ops/openmouse-bridge-logitech
+Upstream commits: `packaging/logitech/upstreams.env` (started from
+OpenMouse-Bridge e5945d9 / v1.0.5 and OpenLogi 6b64b20 / v0.9.0).
+
+## Self-updating (1.0.5-logi.3)
+- Feed: this repo's `releases/latest/download/latest.json` (src/updater/feed.rs),
+  compared with the full version; upstream's feed is never checked.
+  Windows portable folders (`InstallKind::WindowsZip`) and Linux installs with
+  `native-hid` beside the binary (`InstallKind::LinuxZip`) install the `-full`
+  zip through upstream's file-swap helper; everything else is a manual
+  download of the release page. Stub completion reads this repo's releases.
+- `.github/workflows/sync-build-release.yml`, daily 07:17 UTC + manual:
+  sync (scripts/sync-upstreams.sh: merge-tree with the last synced upstream
+  commit as base, version/changelog normalised around the merge, upstream
+  workflows never taken, one ordinary commit) -> cargo test (ubuntu-latest) +
+  Windows MSVC build (windows-latest) + Linux build (ubuntu-22.04) ->
+  package.sh (PLATFORM_ZIPS=1) -> release `v<upstream>-logi.<N>` with
+  latest.json -> main fast-forwards. Skips when neither upstream moved and the
+  current version is released (`force` input overrides).
+- OpenLogi refresh: scripts/sync-openlogi.sh + scripts/openlogi_manifest.py
+  (reproduces the vendored manifests byte for byte at 6b64b20). OpenLogi's
+  default branch is `master`.
 
 ## Done
 - Vendored `openlogi-hidpp` (0BSD), `openlogi-hidpp-derive`,
