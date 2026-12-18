@@ -57,7 +57,17 @@ OpenMouse-Bridge e5945d9 / v1.0.5 and OpenLogi 6b64b20 / v0.9.0).
 - README-LOGITECH: receivers without HID++ are not listed (wrong line fixed);
   OpenLogi asset mirror credited.
 
-## Packaging
+## First automated release (2026-12-18)
+- Run https://github.com/allyourlulz-ops/openmouse-bridge-logitech/actions/runs/50362992607
+  succeeded on the first attempt: merged upstream ff4cdad (1 commit after
+  e5945d9: keyboard protocol v1.24.0), OpenLogi unchanged at 6b64b20.
+- Release v1.0.5-logi.3 (main a816309): combined zip 120,706,027 bytes,
+  4325 files, both binaries; windows -full zip 51,187,013 bytes (2156
+  entries), linux -full zip 68,821,441 bytes (2160 entries); latest.json.
+- CI tests (ubuntu-latest): 434 passed, 6 ignored. Linux binary needs
+  GLIBC_2.35 at most (built on 22.04). Windows MSVC exe 31,705,600 bytes.
+
+## Packaging (local cross builds; CI uses the workflow)
 ```
 packaging/logitech/package.sh \
   /workspace/work/target-cross/x86_64-pc-windows-gnu/release/openmouse-bridge.exe \

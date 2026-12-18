@@ -109,7 +109,7 @@ jobs:
         run: cargo test --locked
       - name: Script checks
         run: |
-          bash -n install-linux.sh scripts/*.sh packaging/logitech/package.sh
+          for script in install-linux.sh scripts/*.sh packaging/logitech/package.sh; do bash -n "$script"; done
           node --test scripts/*.test.mjs
 
   windows:
