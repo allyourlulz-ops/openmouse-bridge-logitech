@@ -4712,7 +4712,7 @@ dependencies = [
 
 [[package]]
 name = "openmouse-bridge"
-version = "1.0.5-logi.5"
+version = "1.0.5-logi.6"
 dependencies = [
  "anyhow",
  "axum",

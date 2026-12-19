@@ -40,6 +40,12 @@ pub(crate) enum ReceiverRegisters {
     Bolt,
     /// No pairing registers (early Nano and 27 MHz receivers).
     None,
+    /// The pairing register exists but every slot reads as empty ("invalid
+    /// value"), whatever is paired: a Nano receiver that keeps no Unifying
+    /// pairing records.
+    AlwaysEmpty,
+    /// Every pairing record reads back as zeros.
+    Zeros,
 }
 
 #[derive(Clone, Debug)]
@@ -429,7 +435,8 @@ fn receiver_register(receiver: &Receiver, sub: u8, address: u8, params: &[u8]) -
         (GET_LONG, 0xb5) => {
             let register = params[0];
             let data = match receiver.registers {
-                ReceiverRegisters::None => None,
+                ReceiverRegisters::None | ReceiverRegisters::AlwaysEmpty => None,
+                ReceiverRegisters::Zeros => Some(vec![register]),
                 ReceiverRegisters::Unifying => unifying_record(receiver, register),
                 ReceiverRegisters::Bolt => bolt_record(receiver, register, params[1]),
             };

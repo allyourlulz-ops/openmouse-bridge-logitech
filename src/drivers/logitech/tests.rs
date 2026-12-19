@@ -277,6 +277,76 @@ fn nano_receiver_falls_back_to_ping_when_registers_are_missing() {
     assert_eq!(found[0].name.as_deref(), Some("MX Master 3S"));
 }
 
+/// An M220 Silent-style HID++ 2.0 mouse with no adjustable DPI.
+fn m220() -> Device {
+    Device::V20 {
+        name: "M220 Silent".into(),
+        device_type: 3,
+        features: vec![
+            Feature::NameType,
+            Feature::BatteryStatus {
+                level: 50,
+                next: 20,
+                status: 0,
+            },
+        ],
+    }
+}
+
+fn nano_bus(registers: ReceiverRegisters, slot: u8) -> Bus {
+    Bus {
+        receiver: Some(Receiver {
+            registers,
+            slots: BTreeMap::from([(
+                slot,
+                Pairing {
+                    wpid: 0x4089,
+                    kind: 0x02,
+                    name: "M220".into(),
+                    serial: [0x11, 0x22, 0x33, 0x44],
+                },
+            )]),
+        }),
+        devices: BTreeMap::from([(slot, m220())]),
+        ..Bus::default()
+    }
+}
+
+#[test]
+fn nano_c534_lists_its_mouse_when_pairing_reads_come_back_empty() {
+    // c534 is in OpenLogi's registry as Unifying protocol with no slot
+    // count; it answers the pairing register, but as if every slot were
+    // empty. Before 1.0.5-logi.6 that listed nothing at all.
+    for registers in [ReceiverRegisters::AlwaysEmpty, ReceiverRegisters::Zeros] {
+        for slot in [1, 2] {
+            let (chan, bus) = channel(0xc534, nano_bus(registers, slot));
+            let kind = receivers::receiver_kind(0x046d, 0xc534).unwrap();
+            assert_eq!(kind.slots, 6);
+            let found = run(probe::list_receiver(&chan, kind));
+            assert_eq!(found.len(), 1, "{registers:?} slot {slot}: {found:#?}");
+            assert_eq!(found[0].index, slot);
+            assert_eq!(found[0].generation, Some(Generation::V20));
+            assert_eq!(found[0].name.as_deref(), Some("M220 Silent"));
+            assert_eq!(found[0].kind, Kind::Mouse);
+            assert!(bus.lock().unwrap().writes.is_empty(), "listing wrote");
+            let devices = devices_of(&node(0xc534, ""), Some(kind), found);
+            assert_eq!(devices[0].device_id, format!("Logitech:046d:c534.{slot}"));
+        }
+    }
+}
+
+#[test]
+fn unifying_receiver_with_two_pairings_lists_both() {
+    let mut bus = unifying_bus();
+    if let Some(receiver) = bus.receiver.as_mut() {
+        receiver.slots.remove(&3);
+    }
+    let (chan, _) = channel(0xc52b, bus);
+    let kind = receivers::receiver_kind(0x046d, 0xc52b).unwrap();
+    let found = run(probe::list_receiver(&chan, kind));
+    assert_eq!(found.iter().map(|f| f.index).collect::<Vec<_>>(), [1, 2]);
+}
+
 #[test]
 fn bolt_receiver_lists_pairings_and_codenames() {
     let bus = Bus {
@@ -746,4 +816,49 @@ fn the_panel_list_carries_receiver_model_and_live_settings() {
     assert!(g502_info.dpi.is_none() && g502_info.battery.is_none());
     assert_eq!(g502_info.online, None);
     super::set_inventory_for_test(Vec::new());
+}
+
+fn win_interface(path: &str, product_id: u16, page: u16, usage: u16, mi: i32) -> super::transport::Interface {
+    super::transport::Interface {
+        path: CString::new(path).unwrap(),
+        vendor_id: 0x046d,
+        product_id,
+        usage_page: page,
+        usage,
+        interface_number: mi,
+        serial: String::new(),
+        product: "USB Receiver".into(),
+        receiver_child: false,
+    }
+}
+
+#[test]
+fn diagnostics_classify_a_windows_nano_receiver_without_showing_paths() {
+    let guid = "{4d1e55b2-f16f-11cf-88cb-001111000030}";
+    let path = |mi: u8, col: Option<u8>, n: u8| match col {
+        Some(col) => format!(r"\\?\hid#vid_046d&pid_c534&mi_{mi:02}&col{col:02}#8&2b2c4a4a&0&{n:04}#{guid}"),
+        None => format!(r"\\?\hid#vid_046d&pid_c534&mi_{mi:02}#8&2b2c4a4a&0&{n:04}#{guid}"),
+    };
+    let interfaces = vec![
+        win_interface(&path(0, None, 0), 0xc534, 0x0001, 0x0006, 0),
+        win_interface(&path(1, Some(1), 0), 0xc534, 0x0001, 0x0002, 1),
+        win_interface(&path(1, Some(4), 3), 0xc534, 0xff00, 0x0001, 1),
+        win_interface(&path(1, Some(5), 4), 0xc534, 0xff00, 0x0002, 1),
+        // A wired G502 next to it.
+        win_interface(r"\\?\hid#vid_046d&pid_c08b&mi_01&col02#9&aa&0&0001#x", 0xc08b, 0xff00, 0x0002, 1),
+    ];
+    let reports = super::interface_reports(&interfaces, true, &[(0x046d, 0xc534)]);
+    assert_eq!(reports.len(), 5);
+    let roles: Vec<&str> = reports.iter().map(|r| r.bridge_role).collect();
+    assert_eq!(roles, ["ignored", "ignored", "receiver", "receiver", "device"]);
+    assert_eq!(reports[2].hidpp_collection, Some("hidpp-short"));
+    assert_eq!(reports[3].hidpp_collection, Some("hidpp-long"));
+    assert_eq!(reports[2].node_path_hash, reports[3].node_path_hash);
+    assert_eq!(reports[3].receiver_family, Some("Nano Receiver"));
+    assert_eq!(reports[3].interface_number, 1);
+    assert!(reports[..4].iter().all(|r| r.covered && r.held_by_panel));
+    assert!(!reports[4].covered && !reports[4].held_by_panel);
+    let json = serde_json::to_string(&reports).unwrap();
+    assert!(!json.contains("hid#"), "a raw path leaked: {json}");
+    assert_eq!(reports[3].path_hash.len(), 12);
 }

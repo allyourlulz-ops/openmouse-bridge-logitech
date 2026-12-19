@@ -102,6 +102,45 @@ OpenMouse-Bridge e5945d9 / v1.0.5 and OpenLogi 6b64b20 / v0.9.0).
 - Untested on hardware. Unknowns: what the board does when frames stop,
   whether `0x12` ever touches flash (assumed not), checksum tolerance.
 
+## Nano receiver fix (1.0.5-logi.6, 2026-12-18)
+- Report (Windows 10, logi.5): M220 on its Nano receiver showed in the panel
+  as "2.4 GHz receiver" (upstream's own Logitech WebHID driver) and the panel
+  then switched to another device; `/v1/logitech/devices` returned
+  `devices: [], coveredProducts: []`.
+- Root cause: a deadlock between panel and Bridge. The panel hid only the
+  receivers Bridge had already listed devices on (`coveredProducts` came from
+  detected devices), so with nothing detected it opened the receiver itself;
+  `detect_logitech_for_panel` then set `may_open = false` whenever the panel
+  held *any* 046d node, so Bridge never probed and never listed anything.
+  The panel's 4 s list timeout made it worse: a first receiver probe can take
+  longer, the panel's catch path handed the receiver to its own drivers, and
+  from then on Bridge was locked out.
+- Fixes: `coveredProducts` = detected nodes + every receiver PID in
+  OpenLogi's registry and the legacy table, plus `coveredRanges`
+  (046d:c500-c5ff, what `receiver_kind` treats as a receiver); the panel
+  filters both before any driver (upstream or generic) sees the list, keeps
+  the last coverage (or that range) when the list fails (except 404 = old
+  Bridge), and withdraws a node it handed out earlier. Bridge skips only the
+  products the panel holds (`detect_with`); the panel list runs detection on
+  a background thread and waits at most 2.5 s; `refresh=1` forces a reprobe.
+- Windows enumeration checked against fake device lists (tests in
+  transport.rs: c534 MI_00 keyboard + MI_01 Col01-Col05, upper-case paths,
+  two receivers of one model, short-only c52f, reversed order): pairing and
+  node selection were already right; no Windows-specific bug found in code.
+- Nano c534 (registry: Unifying protocol, no slot count -> 6 slots): if it
+  answers every 0xB5/0x2N read as empty ("invalid value" or zeros), the old
+  code returned an empty list with no ping fallback. Now pings slots when
+  the register lists nobody or fewer than register 0x02's count. Sim tests
+  (`ReceiverRegisters::AlwaysEmpty` / `Zeros`, M220 on slot 1 or 2).
+- 27 MHz / legacy table: entries reviewed; unchanged. Everything in c5xx
+  not named is still the read-only ping listing.
+- `GET /v1/logitech/diagnostics` (src/api.rs -> drivers::logitech_diagnostics
+  -> logitech::diagnostics): enumeration only, paths as 12-hex SHA-256
+  prefixes. Panel link: `LogitechDiagnosticsLink` in the Add-device card
+  (DevicesHome.tsx, two lines).
+- Still unverified on the reporter's hardware; ask for the diagnostics JSON
+  if the M220 is still missing.
+
 ## First automated release (2026-12-18)
 - Run https://github.com/allyourlulz-ops/openmouse-bridge-logitech/actions/runs/50362992607
   succeeded on the first attempt: merged upstream ff4cdad (1 commit after

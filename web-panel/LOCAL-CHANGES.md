@@ -43,6 +43,9 @@ Not taken from upstream (they belong to the hosted site, not the panel):
   panel for the `evision` keyboard family.
 - `src/features/devices/workspace-tabs.ts` — the K708 gets the Overview and
   Lighting tabs.
+- `src/features/devices/DevicesHome.tsx` — the "Add device" card shows
+  `LogitechDiagnosticsLink` (a link to Bridge's Logitech diagnostics while
+  Bridge lists no Logitech mouse).
 
 The `evision` family is not added to upstream's family unions (they change
 whenever upstream adds a keyboard, so editing them would conflict); the
@@ -52,7 +55,10 @@ client casts its tag and the hooks compare it as a string.
 
 - `src/features/logitech-bridge/logitech-bridge.ts` and its test
   `logitech-bridge.test.ts` — the client for Bridge's native Logitech HID++
-  driver.
+  driver. It also keeps every Logitech receiver Bridge covers out of the HID
+  list, so no upstream or generic driver opens one.
+- `src/features/logitech-bridge/LogitechDiagnosticsLink.tsx` — the link to
+  Bridge's `/v1/logitech/diagnostics`.
 - `local/` — the build Bridge embeds: `build.sh`, `vite.config.ts` (upstream's
   build without analytics, service worker, Cloudflare shim, Google Fonts,
   release checks or remote news/manifest fetches), `check-dist.mjs` (fails

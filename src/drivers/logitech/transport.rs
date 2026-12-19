@@ -49,6 +49,9 @@ pub(crate) struct Interface {
     pub product_id: u16,
     pub usage_page: u16,
     pub usage: u16,
+    /// The USB interface number (`-1` when the OS does not say; Windows
+    /// takes it from the path's `MI_NN` token).
+    pub interface_number: i32,
     pub serial: String,
     pub product: String,
     /// A per-device node the Linux `hid-logitech-dj` driver creates under a
@@ -64,6 +67,7 @@ impl Interface {
             product_id: info.product_id(),
             usage_page: info.usage_page(),
             usage: info.usage(),
+            interface_number: info.interface_number(),
             serial: info.serial_number().unwrap_or_default().trim().to_owned(),
             product: info.product_string().unwrap_or_default().trim().to_owned(),
             receiver_child: crate::hid::is_receiver_child(info.path()),
@@ -201,15 +205,34 @@ pub(crate) fn hidpp_nodes(interfaces: &[Interface], split_collections: bool) -> 
     nodes
 }
 
-/// Every HID++ node on the bus. Enumeration only.
-pub(crate) fn enumerate() -> anyhow::Result<Vec<HidppNode>> {
+/// Whether the OS hands out one path per top-level collection (Windows).
+pub(crate) const SPLIT_COLLECTIONS: bool = cfg!(target_os = "windows");
+
+/// Every Logitech HID interface (collection, on Windows) the OS reports.
+/// Enumeration only.
+pub(crate) fn enumerate_interfaces() -> anyhow::Result<Vec<Interface>> {
     let api = crate::hid::new_api()?;
-    let interfaces: Vec<Interface> = api
+    Ok(api
         .device_list()
         .filter(|info| info.vendor_id() == LOGITECH_VENDOR_ID)
         .map(Interface::from_info)
-        .collect();
-    Ok(hidpp_nodes(&interfaces, cfg!(target_os = "windows")))
+        .collect())
+}
+
+/// Every HID++ node on the bus. Enumeration only.
+pub(crate) fn enumerate() -> anyhow::Result<Vec<HidppNode>> {
+    Ok(hidpp_nodes(&enumerate_interfaces()?, SPLIT_COLLECTIONS))
+}
+
+/// Which HID++ collection an interface declares, if any.
+pub(crate) fn collection_kind(usage_page: u16, usage: u16) -> Option<&'static str> {
+    if is_short_collection(usage_page, usage) {
+        return Some("hidpp-short");
+    }
+    match long_collection(usage_page, usage)? {
+        true => Some("hidpp-long-only"),
+        false => Some("hidpp-long"),
+    }
 }
 
 /// How long one `read_report` call waits before handing control back to the
@@ -323,6 +346,7 @@ mod tests {
             product_id,
             usage_page: page,
             usage,
+            interface_number: -1,
             serial: String::new(),
             product: "USB Receiver".into(),
             receiver_child: false,
@@ -367,6 +391,103 @@ mod tests {
         // A short collection with no long sibling is a short-only node.
         assert_eq!(nodes[1].product_id, 0xc548);
         assert!(nodes[1].supports_short && !nodes[1].supports_long);
+    }
+
+    /// What Windows 10 reports for a nano receiver (M220 / MK270 class,
+    /// `046d:c534`): interface 0 is the keyboard, interface 1 carries the
+    /// mouse, consumer, system-control and both HID++ collections, each with
+    /// its own path. `id` is the instance id's shared part.
+    fn windows_nano(product_id: u16, id: &str, upper: bool) -> Vec<Interface> {
+        let collections: [(u8, u8, u16, u16); 6] = [
+            (0, 0, 0x0001, 0x0006),
+            (1, 1, 0x0001, 0x0002),
+            (1, 2, 0x000c, 0x0001),
+            (1, 3, 0x0001, 0x0080),
+            (1, 4, 0xff00, 0x0001),
+            (1, 5, 0xff00, 0x0002),
+        ];
+        collections
+            .iter()
+            .map(|(mi, col, page, usage)| {
+                let path = if *mi == 0 {
+                    format!(r"\\?\hid#vid_046d&pid_{product_id:04x}&mi_00#{id}&0&0000#{{4d1e55b2-f16f-11cf-88cb-001111000030}}")
+                } else {
+                    format!(
+                        r"\\?\hid#vid_046d&pid_{product_id:04x}&mi_01&col{col:02}#{id}&0&{:04}#{{4d1e55b2-f16f-11cf-88cb-001111000030}}",
+                        col - 1
+                    )
+                };
+                let path = if upper { path.to_ascii_uppercase() } else { path };
+                let mut info = interface(&path, product_id, *page, *usage);
+                info.interface_number = i32::from(*mi);
+                info
+            })
+            .collect()
+    }
+
+    #[test]
+    fn windows_nano_receiver_yields_one_node_with_both_report_sizes() {
+        for upper in [false, true] {
+            let interfaces = windows_nano(0xc534, "8&2b2c4a4a", upper);
+            let nodes = hidpp_nodes(&interfaces, true);
+            assert_eq!(nodes.len(), 1, "{nodes:#?}");
+            let node = &nodes[0];
+            assert_eq!(node.product_id, 0xc534);
+            assert!(node.supports_short && node.supports_long);
+            assert!(lossy(&node.path).to_ascii_lowercase().contains("&col05#"));
+            assert!(
+                lossy(node.short_path.as_ref().unwrap())
+                    .to_ascii_lowercase()
+                    .contains("&col04#")
+            );
+            assert!(super::super::receivers::receiver_kind(node.vendor_id, node.product_id).is_some());
+        }
+    }
+
+    #[test]
+    fn windows_two_nano_receivers_of_one_model_stay_apart() {
+        let mut interfaces = windows_nano(0xc534, "8&2b2c4a4a", false);
+        interfaces.extend(windows_nano(0xc534, "8&11d0be7", false));
+        let nodes = hidpp_nodes(&interfaces, true);
+        assert_eq!(nodes.len(), 2);
+        for node in &nodes {
+            let group = collection_group(&lossy(&node.path));
+            assert_eq!(
+                collection_group(&lossy(node.short_path.as_ref().unwrap())),
+                group
+            );
+        }
+        assert_ne!(nodes[0].key, nodes[1].key);
+    }
+
+    #[test]
+    fn windows_short_only_receiver_is_a_short_node() {
+        // An older nano receiver (c52f) that declares only the short report.
+        let interfaces: Vec<Interface> = windows_nano(0xc52f, "7&1ec1c9a7", false)
+            .into_iter()
+            .filter(|info| (info.usage_page, info.usage) != (0xff00, 0x0002))
+            .collect();
+        let nodes = hidpp_nodes(&interfaces, true);
+        assert_eq!(nodes.len(), 1);
+        assert!(nodes[0].supports_short && !nodes[0].supports_long);
+        assert!(lossy(&nodes[0].path).contains("&col04#"));
+    }
+
+    #[test]
+    fn windows_long_collection_listed_before_its_short_sibling_still_pairs() {
+        let mut interfaces = windows_nano(0xc534, "8&2b2c4a4a", false);
+        interfaces.reverse();
+        let nodes = hidpp_nodes(&interfaces, true);
+        assert_eq!(nodes.len(), 1);
+        assert!(nodes[0].short_path.is_some());
+    }
+
+    #[test]
+    fn collection_kinds() {
+        assert_eq!(collection_kind(0xff00, 0x0001), Some("hidpp-short"));
+        assert_eq!(collection_kind(0xff00, 0x0002), Some("hidpp-long"));
+        assert_eq!(collection_kind(0xff43, 0x0202), Some("hidpp-long-only"));
+        assert_eq!(collection_kind(0x0001, 0x0002), None);
     }
 
     #[test]

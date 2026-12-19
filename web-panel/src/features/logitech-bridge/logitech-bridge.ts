@@ -62,11 +62,34 @@ export interface LogitechBridgeDeviceInfo {
   checkedAt: number | null;
 }
 
+export interface LogitechCoveredRange {
+  vendorId: number;
+  productIdMin: number;
+  productIdMax: number;
+}
+
 export interface LogitechBridgeDeviceList {
   enabled: boolean;
   devices: LogitechBridgeDeviceInfo[];
+  /**
+   * Nodes Bridge drives itself: those its devices are reached through, and
+   * every receiver its tables name whether or not it found a device behind
+   * it. The panel never opens them.
+   */
   coveredProducts: Array<{ vendorId: number; productId: number }>;
+  /** Product id ranges Bridge treats as receivers (inclusive). */
+  coveredRanges: LogitechCoveredRange[];
 }
+
+/**
+ * Bridge's receiver range, used while Bridge's list cannot be read (a probe
+ * still running, a busy Bridge) and no earlier list is known: a Logitech
+ * receiver must not fall through to the panel's own drivers in that gap, or
+ * Bridge finds it held by the panel and stays off it.
+ */
+export const FALLBACK_COVERED_RANGES: readonly LogitechCoveredRange[] = [
+  { vendorId: LOGITECH_VENDOR_ID, productIdMin: 0xc500, productIdMax: 0xc5ff },
+];
 
 export class LogitechBridgeError extends Error {
   readonly status: number;
@@ -119,12 +142,18 @@ export function listLogitechDevices(options: { refresh?: boolean } = {}): Promis
       enabled: reply.enabled !== false,
       devices: Array.isArray(reply.devices) ? reply.devices : [],
       coveredProducts: Array.isArray(reply.coveredProducts) ? reply.coveredProducts : [],
+      coveredRanges: Array.isArray(reply.coveredRanges) ? reply.coveredRanges : [],
     }));
   cachedList = { at: now, list };
   list.catch(() => {
     if (cachedList?.list === list) cachedList = null;
   });
   return list;
+}
+
+/** Bridge's read-only Logitech diagnostics page (HID interfaces, last detection). */
+export function logitechDiagnosticsUrl(): string {
+  return `${bridgeUrl}/v1/logitech/diagnostics`;
 }
 
 /** Reads one device live (battery, DPI, report rate and their options). */
@@ -424,12 +453,19 @@ export async function augmentBridgeDevices(devices: HIDDevice[]): Promise<{
   let list: LogitechBridgeDeviceList;
   try {
     list = await listLogitechDevices();
-  } catch {
-    // An older Bridge (no endpoint) or a busy one: leave the list alone.
-    return { devices, added: [], removed: [] };
+  } catch (error) {
+    // An older Bridge with no endpoint: leave the list alone. Anything else
+    // (a slow probe, a busy Bridge): keep Bridge's receivers out of the panel
+    // with the last coverage Bridge gave, or its receiver range.
+    if (error instanceof LogitechBridgeError && error.status === 404) {
+      return { devices, added: [], removed: [] };
+    }
+    const kept = devices.filter((device) => !isCovered(device, lastCoverage));
+    return { devices: kept, added: [], removed: hiddenNow(devices, kept) };
   }
-  const covered = new Set(list.coveredProducts.map((product) => `${product.vendorId}:${product.productId}`));
-  const kept = devices.filter((device) => !covered.has(`${device.vendorId}:${device.productId}`));
+  if (!list.enabled) lastCoverage = { products: new Set(), ranges: [] };
+  else lastCoverage = coverageOf(list);
+  const kept = devices.filter((device) => !isCovered(device, lastCoverage));
   const seen = new Set<string>();
   const added: HIDDevice[] = [];
   const native: HIDDevice[] = [];
@@ -451,12 +487,48 @@ export async function augmentBridgeDevices(devices: HIDDevice[]): Promise<{
     devicesById.delete(id);
     removed.push(device as unknown as HIDDevice);
   }
+  removed.push(...hiddenNow(devices, kept));
   return { devices: [...kept, ...native], added, removed };
+}
+
+interface Coverage {
+  products: Set<string>;
+  ranges: readonly LogitechCoveredRange[];
+}
+
+const fallbackCoverage = (): Coverage => ({ products: new Set(), ranges: FALLBACK_COVERED_RANGES });
+
+let lastCoverage: Coverage = fallbackCoverage();
+
+function coverageOf(list: LogitechBridgeDeviceList): Coverage {
+  return {
+    products: new Set(list.coveredProducts.map((product) => `${product.vendorId}:${product.productId}`)),
+    ranges: list.coveredRanges,
+  };
+}
+
+/** Whether Bridge drives this HID node itself (the panel must not open it). */
+export function isCovered(device: Pick<HIDDevice, "vendorId" | "productId">, coverage: Coverage = lastCoverage): boolean {
+  if (coverage.products.has(`${device.vendorId}:${device.productId}`)) return true;
+  return coverage.ranges.some((range) => device.vendorId === range.vendorId
+    && device.productId >= range.productIdMin && device.productId <= range.productIdMax);
+}
+
+/** HID nodes handed out on the last call that are now left to Bridge. */
+let lastHandedOut = new Set<HIDDevice>();
+
+function hiddenNow(devices: HIDDevice[], kept: HIDDevice[]): HIDDevice[] {
+  const keptSet = new Set(kept);
+  const hidden = devices.filter((device) => !keptSet.has(device) && lastHandedOut.has(device));
+  lastHandedOut = keptSet;
+  return hidden;
 }
 
 /** Forgets every listed device (tests). */
 export function resetLogitechBridgeDevices(): void {
   devicesById.clear();
+  lastCoverage = fallbackCoverage();
+  lastHandedOut = new Set();
   imagesByName.clear();
   cachedList = null;
 }

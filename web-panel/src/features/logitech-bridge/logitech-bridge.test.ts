@@ -5,8 +5,10 @@ import {
   augmentBridgeDevices,
   configureLogitechBridge,
   dpiOptionsFor,
+  isCovered,
   isLogitechBridgeDevice,
   listLogitechDevices,
+  logitechDiagnosticsUrl,
   LogitechBridgeClient,
   LogitechBridgeDevice,
   logitechBridgeImageFor,
@@ -59,7 +61,10 @@ interface Call {
 }
 
 /** A Bridge that serves the given devices and applies DPI and rate writes. */
-function mockBridge(devices: LogitechBridgeDeviceInfo[], options: { failList?: number } = {}) {
+function mockBridge(
+  devices: LogitechBridgeDeviceInfo[],
+  options: { failList?: number; list?: () => Record<string, unknown> } = {},
+) {
   const calls: Call[] = [];
   const state = new Map(devices.map((device) => [device.id, structuredClone(device)]));
   const reply = (status: number, body: unknown) =>
@@ -75,6 +80,7 @@ function mockBridge(devices: LogitechBridgeDeviceInfo[], options: { failList?: n
     assert.equal(url.origin, BASE);
     if (url.pathname === "/v1/logitech/devices") {
       if (options.failList) return reply(options.failList, "no");
+      if (options.list) return reply(200, options.list());
       return reply(200, {
         enabled: true,
         devices: [...state.values()],
@@ -145,6 +151,69 @@ test("an older Bridge without the endpoint leaves the HID list alone", async () 
   const receiver = hidDevice(0x046d, 0xc52b, "USB Receiver");
   const result = await augmentBridgeDevices([receiver]);
   assert.deepEqual(result, { devices: [receiver], added: [], removed: [] });
+});
+
+test("a Logitech receiver stays Bridge's even when Bridge has found nothing behind it", async () => {
+  // The M220 case: Bridge's list is empty, and its receiver must still never
+  // reach the panel's own Logitech (or any generic) driver.
+  const bridge = mockBridge([], {
+    list: () => ({
+      enabled: true,
+      devices: [],
+      coveredProducts: [{ vendorId: 0x046d, productId: 0xc534 }, { vendorId: 0x046d, productId: 0xc52f }],
+      coveredRanges: [{ vendorId: 0x046d, productIdMin: 0xc500, productIdMax: 0xc5ff }],
+    }),
+  });
+  configureLogitechBridge({ baseUrl: BASE, fetch: bridge.fetch });
+  const nano = hidDevice(0x046d, 0xc534, "USB Receiver");
+  const unlisted = hidDevice(0x046d, 0xc5aa, "USB Receiver");
+  const wired = hidDevice(0x046d, 0xc08b, "G502 HERO");
+  const razer = hidDevice(0x1532, 0x00b6, "Razer DeathAdder V3");
+  const result = await augmentBridgeDevices([nano, unlisted, wired, razer]);
+  assert.deepEqual(result.devices, [wired, razer]);
+  assert.ok(isCovered(nano) && isCovered(unlisted));
+  assert.ok(!isCovered(wired) && !isCovered(razer));
+});
+
+test("while Bridge's list cannot be read, receivers stay out and a handed-out one is withdrawn", async () => {
+  let fail = false;
+  const bridge = mockBridge([], {
+    list: () => ({ enabled: false, devices: [], coveredProducts: [] }),
+  });
+  const failing = async (input: string, init?: RequestInit): Promise<Response> => {
+    if (fail) return new Response("busy", { status: 503 });
+    return bridge.fetch(input, init);
+  };
+  configureLogitechBridge({ baseUrl: BASE, fetch: failing });
+  const nano = hidDevice(0x046d, 0xc534, "USB Receiver");
+  // The native driver is off: the panel's own Logitech driver keeps the receiver.
+  const off = await augmentBridgeDevices([nano]);
+  assert.deepEqual(off.devices, [nano]);
+
+  // A fresh panel whose first list fails falls back to Bridge's receiver range.
+  resetLogitechBridgeDevices();
+  configureLogitechBridge({ baseUrl: BASE, fetch: failing });
+  fail = true;
+  const busy = await augmentBridgeDevices([nano]);
+  assert.deepEqual(busy.devices, []);
+
+  // A receiver handed out earlier is reported removed once Bridge covers it.
+  resetLogitechBridgeDevices();
+  fail = false;
+  configureLogitechBridge({ baseUrl: BASE, fetch: failing });
+  assert.deepEqual((await augmentBridgeDevices([nano])).devices, [nano]);
+  const covering = mockBridge([], {
+    list: () => ({ enabled: true, devices: [], coveredProducts: [{ vendorId: 0x046d, productId: 0xc534 }] }),
+  });
+  configureLogitechBridge({ baseUrl: BASE, fetch: covering.fetch });
+  const withdrawn = await augmentBridgeDevices([nano]);
+  assert.deepEqual(withdrawn.devices, []);
+  assert.deepEqual(withdrawn.removed, [nano]);
+});
+
+test("the diagnostics link points at Bridge's read-only endpoint", () => {
+  configureLogitechBridge({ baseUrl: `${BASE}/` });
+  assert.equal(logitechDiagnosticsUrl(), `${BASE}/v1/logitech/diagnostics`);
 });
 
 test("the client reads status and writes DPI and report rate through Bridge", async () => {

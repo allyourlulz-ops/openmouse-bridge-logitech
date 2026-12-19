@@ -5,6 +5,7 @@ import * as control from "../../device/controller";
 import type { ControlSnapshot, SidebarDevice } from "../../device/types";
 import { deviceImageCandidates, deviceImageFilename, showcaseDeviceImageUrls } from "../../shared/device-images";
 import { DeviceStats } from "./DeviceStats";
+import { LogitechDiagnosticsLink } from "../logitech-bridge/LogitechDiagnosticsLink";
 
 const SHOWCASE_IMAGES = showcaseDeviceImageUrls();
 const SHOWCASE_INTERVAL_MS = 3800;
@@ -195,6 +196,7 @@ function AddDeviceBlock({ snapshot }: { snapshot: ControlSnapshot }): ReactNode 
         <span className="om-device-block-name">{t(locale, "conn.add")}</span>
       </header>
       <span className="om-device-block-meta">{t(locale, "empty.body")}</span>
+      <LogitechDiagnosticsLink />
       <span className="om-device-block-art">
         <MouseArtworkShowcase reducedMotion={snapshot.preferences.reducedMotion} />
       </span>

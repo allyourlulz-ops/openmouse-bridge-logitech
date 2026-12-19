@@ -117,6 +117,7 @@ pub fn router_with_panel(
         .route("/v1/autostart", put(set_autostart))
         .route("/v1/panel", put(show_panel))
         .route("/v1/logitech/devices", get(logitech_devices))
+        .route("/v1/logitech/diagnostics", get(logitech_diagnostics))
         .route("/v1/logitech/devices/{device_id}", get(logitech_device))
         .route("/v1/logitech/devices/{device_id}/dpi", put(set_logitech_dpi))
         .route(
@@ -506,8 +507,21 @@ struct LogitechDeviceList {
     enabled: bool,
     devices: Vec<drivers::LogitechDeviceInfo>,
     /// The `(vendorId, productId)` of every HID++ node these devices are
-    /// reached through, so the panel can leave those nodes to Bridge.
+    /// reached through, then every receiver Bridge's tables name, found or
+    /// not: the panel leaves all of them to Bridge. Without the static part
+    /// the panel opened a receiver Bridge had not listed yet, and Bridge then
+    /// stayed off it because the panel held it.
     covered_products: Vec<CoveredProduct>,
+    /// Product id ranges (inclusive) Bridge treats as receivers.
+    covered_ranges: Vec<CoveredRange>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct CoveredRange {
+    vendor_id: u16,
+    product_id_min: u16,
+    product_id_max: u16,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -517,7 +531,10 @@ struct CoveredProduct {
     product_id: u16,
 }
 
-fn covered_products(devices: &[drivers::LogitechDeviceInfo]) -> Vec<CoveredProduct> {
+fn covered_products(
+    devices: &[drivers::LogitechDeviceInfo],
+    receivers: &[u16],
+) -> Vec<CoveredProduct> {
     let mut covered: Vec<CoveredProduct> = Vec::new();
     for device in devices {
         let product_id = device
@@ -533,8 +550,19 @@ fn covered_products(devices: &[drivers::LogitechDeviceInfo]) -> Vec<CoveredProdu
             covered.push(entry);
         }
     }
+    for product_id in receivers {
+        let entry = CoveredProduct {
+            vendor_id: LOGITECH_VENDOR_ID,
+            product_id: *product_id,
+        };
+        if !covered.contains(&entry) {
+            covered.push(entry);
+        }
+    }
     covered
 }
+
+const LOGITECH_VENDOR_ID: u16 = 0x046d;
 
 fn logitech_driver_enabled() -> bool {
     std::env::var("OPENMOUSE_LOGITECH_NATIVE").map_or(true, |value| {
@@ -552,11 +580,31 @@ async fn logitech_devices(
     let devices = tokio::task::spawn_blocking(move || drivers::logitech_devices(refresh))
         .await
         .map_err(|error| internal_error(anyhow::anyhow!(error)))?;
+    let (receivers, range) = drivers::logitech_covered_receivers();
     Ok(Json(LogitechDeviceList {
         enabled: logitech_driver_enabled(),
-        covered_products: covered_products(&devices),
+        covered_products: covered_products(&devices, &receivers),
+        covered_ranges: range
+            .map(|(min, max)| CoveredRange {
+                vendor_id: LOGITECH_VENDOR_ID,
+                product_id_min: min,
+                product_id_max: max,
+            })
+            .into_iter()
+            .collect(),
         devices,
     }))
+}
+
+/// Every Logitech HID interface the OS reports, what Bridge makes of each,
+/// whether the panel holds it, and the last detection's outcome. Read-only:
+/// enumeration, no device is opened. Paths appear only as hashes.
+async fn logitech_diagnostics() -> Result<Json<drivers::LogitechDiagnostics>, (StatusCode, String)>
+{
+    tokio::task::spawn_blocking(drivers::logitech_diagnostics)
+        .await
+        .map(Json)
+        .map_err(|error| internal_error(anyhow::anyhow!(error)))
 }
 
 fn logitech_error(error: anyhow::Error) -> (StatusCode, String) {
@@ -1124,6 +1172,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn logitech_receivers_are_covered_before_anything_is_detected() {
+        let _serial = crate::drivers::TEST_NATIVE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::drivers::logitech_test_support::clear();
+        let (app, dir) = panel_app();
+        let (status, _, body) = send(&app, Method::GET, "/v1/logitech/devices", &[], vec![]).await;
+        assert_eq!(status, StatusCode::OK);
+        let list: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(list["devices"], serde_json::json!([]));
+        let covered = list["coveredProducts"].as_array().unwrap();
+        for product in [0xc534, 0xc52f, 0xc52b, 0xc548, 0xc539] {
+            assert!(
+                covered.contains(&serde_json::json!({"vendorId": 0x046d, "productId": product})),
+                "{product:04x} not covered"
+            );
+        }
+        assert_eq!(list["coveredRanges"][0]["productIdMin"], 0xc500);
+
+        // The diagnostics endpoint answers without opening anything.
+        let (status, headers, body) =
+            send(&app, Method::GET, "/v1/logitech/diagnostics", &[], vec![]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        let diagnostics: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(diagnostics["enabled"], true);
+        assert!(diagnostics["interfaces"].is_array());
+        assert!(diagnostics["heldByPanel"].is_array());
+        assert!(diagnostics.get("lastDetection").is_some());
+        assert!(diagnostics.get("lastError").is_some());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
     async fn logitech_devices_are_listed_with_their_settings_and_pictures() {
         let _serial = crate::drivers::TEST_NATIVE
             .lock()
@@ -1169,12 +1251,23 @@ mod tests {
         assert_eq!(devices[1]["id"], g502.as_str());
         assert_eq!(devices[1]["connection"], "usb");
         assert_eq!(devices[1]["dpi"], serde_json::Value::Null);
+        let covered = list["coveredProducts"].as_array().unwrap();
         assert_eq!(
-            list["coveredProducts"],
-            serde_json::json!([
-                {"vendorId": 0x046d, "productId": 0xc52b},
-                {"vendorId": 0x046d, "productId": 0xc08b}
-            ])
+            covered[..2],
+            [
+                serde_json::json!({"vendorId": 0x046d, "productId": 0xc52b}),
+                serde_json::json!({"vendorId": 0x046d, "productId": 0xc08b})
+            ]
+        );
+        // Every receiver in Bridge's tables, found or not, once each.
+        assert!(covered.contains(&serde_json::json!({"vendorId": 0x046d, "productId": 0xc534})));
+        assert_eq!(
+            covered.iter().filter(|entry| entry["productId"] == 0xc52b).count(),
+            1
+        );
+        assert_eq!(
+            list["coveredRanges"],
+            serde_json::json!([{"vendorId": 0x046d, "productIdMin": 0xc500, "productIdMax": 0xc5ff}])
         );
 
         // The picture: the generic icon here (tests never download renders).

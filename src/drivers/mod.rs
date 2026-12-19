@@ -12,7 +12,7 @@
 //! (`src/drivers/mouse-types.ts`). First match wins, same as
 //! `mouse-protocol`'s own `src/drivers/registry.ts`.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::Result;
 
@@ -35,7 +35,9 @@ mod registry;
 
 pub(crate) use bluetooth::BRAND as BLUETOOTH_BRAND;
 pub use logitech::is_native_id as is_native_logitech_id;
-pub use logitech::{LogitechDeviceInfo, SetError as LogitechSetError};
+pub use logitech::{
+    Diagnostics as LogitechDiagnostics, LogitechDeviceInfo, SetError as LogitechSetError,
+};
 pub use native_hid::{NativeBattery, NativeStatus, spawn_button_listener};
 
 /// A mouse Bridge discovered by itself, by scanning the HID bus for vendor
@@ -662,33 +664,113 @@ fn node_owned_error() -> anyhow::Error {
 
 /// The native Logitech devices with what Bridge last read from them. Lists
 /// the bus first when nothing was listed yet, or when `refresh` asks for it
-/// (Bridge re-probes only when the bus changed or the list is two minutes
-/// old).
+/// (otherwise Bridge re-probes only when the bus changed or the list is two
+/// minutes old).
+///
+/// A first probe of a receiver can take several seconds (each slot that does
+/// not answer waits out a timeout), longer than the panel waits for this
+/// list. So the probe runs on its own thread and this waits for it at most
+/// [`PANEL_LIST_WAIT`]; a probe still running fills the list for the next
+/// poll.
 pub fn logitech_devices(refresh: bool) -> Vec<LogitechDeviceInfo> {
     if !logitech::enabled() {
         return Vec::new();
     }
     if refresh || logitech::infos().is_empty() {
-        let _ = detect_logitech_for_panel();
+        detect_logitech_in_background(refresh, PANEL_LIST_WAIT);
     }
     logitech::infos()
 }
 
+/// How long a panel list request waits for a running probe.
+const PANEL_LIST_WAIT: std::time::Duration = std::time::Duration::from_millis(2_500);
+
+#[derive(Default)]
+struct DetectionRun {
+    done: Mutex<bool>,
+    finished: std::sync::Condvar,
+}
+
+static PANEL_DETECTION: Mutex<Option<Arc<DetectionRun>>> = Mutex::new(None);
+
+/// Starts [`detect_logitech_for_panel`] unless one is running, then waits for
+/// the running one at most `wait`.
+fn detect_logitech_in_background(force: bool, wait: std::time::Duration) {
+    let run = {
+        let mut slot = PANEL_DETECTION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*slot {
+            Some(run) if !*run.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner) => {
+                Arc::clone(run)
+            }
+            _ => {
+                let run = Arc::new(DetectionRun::default());
+                *slot = Some(Arc::clone(&run));
+                let worker = Arc::clone(&run);
+                let spawned = std::thread::Builder::new()
+                    .name("logitech-detect".into())
+                    .spawn(move || {
+                        let _ = detect_logitech_for_panel(force);
+                        *worker.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            true;
+                        worker.finished.notify_all();
+                    });
+                if spawned.is_err() {
+                    let _ = detect_logitech_for_panel(force);
+                    *run.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+                }
+                run
+            }
+        }
+    };
+    let done = run.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _ = run
+        .finished
+        .wait_timeout_while(done, wait, |done| !*done);
+}
+
+/// The `(vendor, product)` of every Logitech node the control panel has open
+/// over Bridge's HID socket.
+fn panel_held_logitech_products() -> Vec<(u16, u16)> {
+    let mut held: Vec<(u16, u16)> = crate::hid::active_devices()
+        .iter()
+        .filter(|open| open.vendor_id == LOGITECH_VENDOR_ID)
+        .map(|open| (open.vendor_id, open.product_id))
+        .collect();
+    held.sort_unstable();
+    held.dedup();
+    held
+}
+
 /// [`detect_logitech`], except that an open panel session only keeps Bridge
 /// off the nodes the panel itself holds open (the local panel always has a
-/// session for its other devices).
-fn detect_logitech_for_panel() -> Option<Vec<DetectedMouse>> {
+/// session for its other devices); every other Logitech node is probed.
+fn detect_logitech_for_panel(force: bool) -> Option<Vec<DetectedMouse>> {
     if cfg!(test) {
         return None;
     }
     let access = device_access_within(std::time::Duration::from_secs(2)).ok();
-    let held_logitech = crate::hid::active_devices()
-        .iter()
-        .any(|open| open.vendor_id == LOGITECH_VENDOR_ID);
-    let may_open = access.is_some() && !held_logitech;
-    let found = logitech::detect(may_open);
+    let held = panel_held_logitech_products();
+    let blocked = access
+        .is_none()
+        .then(|| "native device access stayed busy for 2 s".to_owned());
+    let found = logitech::detect_with(blocked, &held, force);
     drop(access);
     found
+}
+
+/// Every Logitech HID interface the OS reports and what Bridge makes of it,
+/// with the last detection's outcome. Opens nothing.
+pub fn logitech_diagnostics() -> LogitechDiagnostics {
+    logitech::diagnostics(&panel_held_logitech_products())
+}
+
+/// The receiver product ids Bridge drives itself (so the panel must leave
+/// them alone) and the product range it treats as receivers. Empty when the
+/// native driver is off.
+pub fn logitech_covered_receivers() -> (Vec<u16>, Option<(u16, u16)>) {
+    logitech::covered_receivers()
 }
 
 /// Reads one native Logitech device live. `Ok(None)` for an unknown id.

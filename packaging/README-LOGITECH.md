@@ -164,6 +164,14 @@ Click Bridge's tray icon and press **Open OpenMouse**, or
 browse to <http://127.0.0.1:17846/> while Bridge is running. Set
 `OPENMOUSE_PANEL_URL=hosted` to have the tray open the hosted panel instead.
 
+## When a Logitech device does not show up
+
+Open <http://127.0.0.1:17846/v1/logitech/diagnostics> (also linked from the
+panel's **Add device** card). It lists every Logitech HID interface the
+system reports, what Bridge makes of each, whether the panel has it open,
+and why the last detection found nothing. It opens no device, and shows
+device paths only as short hashes, so it is safe to paste into a bug report.
+
 ## Third-party credits
 
 - OpenMouse web panel (<https://github.com/OpenMouse-Project/openmouse>,
@@ -195,6 +203,7 @@ browse to <http://127.0.0.1:17846/> while Bridge is running. Set
 - No onboard-profile editing, button remapping, lighting, SmartShift or
   other OpenLogi features: Bridge's profiles hold DPI and polling rate.
 - HID++ 1.0 report rate and legacy DPI writes (see above).
-- The upstream panel (openmouse.app) still drives Logitech devices over
-  WebHID when it is open; Bridge steps aside while a panel session holds
-  the devices, as before.
+- The hosted upstream panel (openmouse.app) still drives Logitech devices
+  over WebHID when it is open; Bridge steps aside for the products a panel
+  session holds. The built-in panel leaves every Logitech receiver to
+  Bridge.

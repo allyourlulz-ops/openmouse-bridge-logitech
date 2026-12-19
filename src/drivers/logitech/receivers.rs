@@ -7,7 +7,9 @@
 //! works, a read-only ping of each pairing slot. Any other Logitech product id
 //! in the `0xC5xx` receiver range is treated the same way, read-only.
 
-use openlogi_device_registry::receiver::{ReceiverBrand, ReceiverProtocol, find_receiver};
+use openlogi_device_registry::receiver::{
+    RECEIVERS, ReceiverBrand, ReceiverProtocol, find_receiver,
+};
 
 use super::transport::LOGITECH_VENDOR_ID;
 
@@ -79,6 +81,25 @@ const LEGACY: &[(u16, Family)] = &[
     (0xc545, Family::Lightspeed),
 ];
 
+/// Every Logitech product id range Bridge treats as a receiver: the whole
+/// `0xC5xx` block (see [`receiver_kind`]), inclusive.
+pub(crate) const RECEIVER_PRODUCT_RANGE: (u16, u16) = (0xc500, 0xc5ff);
+
+/// Every receiver product id a table here names (OpenLogi's registry and the
+/// legacy list), sorted. Bridge drives each of them whether or not it found a
+/// device behind it, so the control panel must never open them itself.
+pub(crate) fn known_receiver_products() -> Vec<u16> {
+    let mut products: Vec<u16> = RECEIVERS
+        .iter()
+        .filter(|receiver| receiver.vendor_id == LOGITECH_VENDOR_ID)
+        .map(|receiver| receiver.product_id)
+        .chain(LEGACY.iter().map(|(product_id, _)| *product_id))
+        .collect();
+    products.sort_unstable();
+    products.dedup();
+    products
+}
+
 /// The receiver `product_id` is, or `None` for a device that is not one.
 pub(crate) fn receiver_kind(vendor_id: u16, product_id: u16) -> Option<ReceiverKind> {
     if vendor_id != LOGITECH_VENDOR_ID {
@@ -115,7 +136,8 @@ pub(crate) fn receiver_kind(vendor_id: u16, product_id: u16) -> Option<ReceiverK
             },
         });
     }
-    (product_id & 0xff00 == 0xc500).then_some(ReceiverKind {
+    let (first, last) = RECEIVER_PRODUCT_RANGE;
+    (first..=last).contains(&product_id).then_some(ReceiverKind {
         family: Family::Unknown,
         listing: Listing::Ping,
         slots: 6,
@@ -153,6 +175,21 @@ mod tests {
             (unknown.family, unknown.listing),
             (Family::Unknown, Listing::Ping)
         );
+    }
+
+    #[test]
+    fn every_known_receiver_is_in_the_receiver_range_and_listed() {
+        let known = known_receiver_products();
+        // The M220's nano receivers, a Unifying, a Bolt and a 27 MHz one.
+        for product in [0xc534, 0xc52f, 0xc52b, 0xc548, 0xc50e, 0xc545] {
+            assert!(known.contains(&product), "{product:04x} missing");
+        }
+        let (first, last) = RECEIVER_PRODUCT_RANGE;
+        for product in &known {
+            assert!((first..=last).contains(product), "{product:04x}");
+            assert!(receiver_kind(0x046d, *product).is_some(), "{product:04x}");
+        }
+        assert!(known.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
     #[test]

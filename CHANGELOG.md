@@ -5,6 +5,39 @@ the version in `Cargo.toml` and the release tag. The release workflow
 publishes the entry as the release notes and in `latest.json` (what Bridge's
 update check shows), and refuses to release a version without one.
 
+## 1.0.5-logi.6
+
+### Fixes
+
+- Logitech mice behind a Nano receiver (for example an M220 on `046d:c534`)
+  no longer end up with the panel's own driver as "2.4 GHz receiver" while
+  Bridge lists nothing. The panel now leaves every Logitech receiver
+  (`046d:c500`-`c5ff`) to Bridge, whether or not Bridge has found a device
+  behind it yet, including while Bridge is still probing or busy. Before,
+  it only left a receiver alone after Bridge had listed a device on it, and
+  Bridge stayed off any receiver the panel held, so neither side got
+  anywhere.
+- Bridge no longer stops probing every Logitech node because the panel has
+  one Logitech product open: only that product is skipped.
+- Nano receivers that answer the Unifying pairing register as if every slot
+  were empty are now found: when the register lists nobody, or fewer
+  devices than the receiver's connection count, the remaining slots are
+  pinged.
+- The panel's Logitech list request no longer times out on a receiver's
+  first probe: the probe runs in the background and the list fills on the
+  next poll. **Refresh** (`?refresh=1`) now re-probes instead of reusing a
+  list up to two minutes old.
+
+### New
+
+- `GET http://127.0.0.1:17846/v1/logitech/diagnostics` (read-only): every
+  Logitech HID interface the OS reports (product id, usage page, usage,
+  interface number, a hash of its path), whether Bridge treats it as a
+  receiver or a device, whether the panel holds it, and what the last
+  detection did and why it found nothing. Linked from the panel's
+  "Add device" card while Bridge lists no Logitech mouse. Untested on
+  hardware.
+
 ## 1.0.5-logi.5
 
 ### New

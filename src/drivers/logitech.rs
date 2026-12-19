@@ -89,6 +89,8 @@ impl NativeDevice {
 struct Inventory {
     signature: Vec<String>,
     probed_at: Instant,
+    /// Some nodes were held by the panel and not probed on the last pass.
+    partial: bool,
     devices: Vec<NativeDevice>,
 }
 
@@ -167,12 +169,14 @@ pub(crate) async fn probe_channel(
     (None, Vec::new())
 }
 
-fn probe_node(node: &HidppNode) -> Vec<NativeDevice> {
+/// What one node gave: its devices, or why it gave none.
+fn probe_node(node: &HidppNode) -> Result<(Option<ReceiverKind>, Vec<NativeDevice>), String> {
     let chan = match open_channel(node) {
         Ok(chan) => chan,
         Err(error) => {
-            tracing::debug!(%error, node = %node.key, "Could not open a Logitech HID++ node");
-            return Vec::new();
+            tracing::warn!(%error, product_id = format_args!("{:04x}", node.product_id),
+                "Could not open a Logitech HID++ node");
+            return Err(format!("could not open: {error:#}"));
         }
     };
     let (receiver, found) = futures::executor::block_on(probe_channel(&chan, node));
@@ -183,7 +187,7 @@ fn probe_node(node: &HidppNode) -> Vec<NativeDevice> {
         devices = found.len(),
         "Probed a Logitech HID++ node"
     );
-    devices_of(node, receiver, found)
+    Ok((receiver, devices_of(node, receiver, found)))
 }
 
 /// The Logitech devices on the bus. `may_open` says whether Bridge may talk
@@ -191,46 +195,348 @@ fn probe_node(node: &HidppNode) -> Vec<NativeDevice> {
 /// when it may not, the last list is reused. `None` when the driver is off or
 /// the bus could not be enumerated.
 pub(super) fn detect(may_open: bool) -> Option<Vec<DetectedMouse>> {
+    let blocked = (!may_open).then(|| "a control panel session owns the devices".to_owned());
+    detect_with(blocked, &[], false)
+}
+
+/// [`detect`] for the control panel. `blocked` says why Bridge may not open
+/// anything now (`None` when it may); `held` lists the `(vendor, product)`
+/// nodes the panel itself has open, which are left alone while every other
+/// node is probed; `force` re-probes even a fresh list.
+pub(super) fn detect_with(
+    blocked: Option<String>,
+    held: &[(u16, u16)],
+    force: bool,
+) -> Option<Vec<DetectedMouse>> {
     if !enabled() {
         return None;
     }
+    let started = Instant::now();
     let nodes = match transport::enumerate() {
         Ok(nodes) => nodes,
         Err(error) => {
             tracing::debug!(%error, "Could not enumerate Logitech HID++ nodes");
+            record_detection(DetectionReport {
+                error: Some(format!("could not enumerate HID devices: {error:#}")),
+                ..DetectionReport::started(started, blocked.is_none())
+            });
             return None;
         }
     };
     let mut signature: Vec<String> = nodes.iter().map(|node| node.key.clone()).collect();
     signature.sort();
     let mut cached = inventory();
-    if let Some(known) = &*cached
+    if !force
+        && let Some(known) = &*cached
         && known.signature == signature
-        && (!may_open || known.probed_at.elapsed() < REPROBE_AFTER)
+        && (blocked.is_some() || (!known.partial && known.probed_at.elapsed() < REPROBE_AFTER))
     {
         return Some(known.devices.iter().map(NativeDevice::detected).collect());
     }
-    if !may_open {
-        return cached
-            .as_ref()
-            .map(|known| {
-                known
-                    .devices
-                    .iter()
-                    .filter(|device| signature.contains(&device.node.key))
-                    .map(NativeDevice::detected)
-                    .collect()
-            });
+    if let Some(reason) = blocked {
+        let reused: Option<Vec<DetectedMouse>> = cached.as_ref().map(|known| {
+            known
+                .devices
+                .iter()
+                .filter(|device| signature.contains(&device.node.key))
+                .map(NativeDevice::detected)
+                .collect()
+        });
+        record_detection(DetectionReport {
+            nodes: nodes
+                .iter()
+                .map(|node| NodeReport::of(node, None, 0, Some(format!("not opened: {reason}"))))
+                .collect(),
+            error: Some(format!("Bridge did not open any Logitech node: {reason}")),
+            ..DetectionReport::started(started, false)
+        });
+        return reused;
     }
-    let devices: Vec<NativeDevice> = nodes.iter().flat_map(probe_node).collect();
+    let previous: Vec<NativeDevice> = cached
+        .as_ref()
+        .map(|known| known.devices.clone())
+        .unwrap_or_default();
+    let mut devices: Vec<NativeDevice> = Vec::new();
+    let mut reports = Vec::new();
+    let mut partial = false;
+    for node in &nodes {
+        if held.contains(&(node.vendor_id, node.product_id)) {
+            partial = true;
+            let kept: Vec<NativeDevice> = previous
+                .iter()
+                .filter(|device| device.node.key == node.key)
+                .cloned()
+                .collect();
+            reports.push(NodeReport::of(
+                node,
+                None,
+                kept.len(),
+                Some("not opened: the control panel holds it".to_owned()),
+            ));
+            devices.extend(kept);
+            continue;
+        }
+        match probe_node(node) {
+            Ok((receiver, found)) => {
+                reports.push(NodeReport::of(node, receiver, found.len(), None));
+                devices.extend(found);
+            }
+            Err(error) => reports.push(NodeReport::of(node, None, 0, Some(error))),
+        }
+    }
+    let error = if nodes.is_empty() {
+        Some("no Logitech HID++ collection (usage page 0xFF00 / 0xFF43) was enumerated".to_owned())
+    } else if devices.is_empty() {
+        Some(
+            reports
+                .iter()
+                .find_map(|report| report.error.clone())
+                .unwrap_or_else(|| "every HID++ node answered, but no device was found behind it (asleep, or not paired)".to_owned()),
+        )
+    } else {
+        None
+    };
+    record_detection(DetectionReport {
+        nodes: reports,
+        devices: devices.len(),
+        error,
+        ..DetectionReport::started(started, true)
+    });
     let detected = devices.iter().map(NativeDevice::detected).collect();
     remember_image_models(&devices);
     *cached = Some(Inventory {
         signature,
         probed_at: Instant::now(),
+        partial,
         devices,
     });
     Some(detected)
+}
+
+/// What the last detection pass did, for `GET /v1/logitech/diagnostics`.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectionReport {
+    /// Unix time in milliseconds the pass started.
+    pub at_unix_ms: u64,
+    pub duration_ms: u64,
+    /// Whether Bridge was allowed to open devices on this pass.
+    pub opened: bool,
+    pub nodes: Vec<NodeReport>,
+    pub devices: usize,
+    /// Why the pass found nothing (or could not run), if it did not.
+    pub error: Option<String>,
+}
+
+impl DetectionReport {
+    fn started(started: Instant, opened: bool) -> Self {
+        let elapsed = started.elapsed();
+        Self {
+            at_unix_ms: unix_now_ms().saturating_sub(u64::try_from(elapsed.as_millis()).unwrap_or(0)),
+            duration_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            opened,
+            ..Self::default()
+        }
+    }
+}
+
+/// One HID++ node of a detection pass.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeReport {
+    pub product_id: String,
+    pub path_hash: String,
+    pub short_path_hash: Option<String>,
+    pub supports_short: bool,
+    pub supports_long: bool,
+    /// The receiver family Bridge listed it as, if it is a receiver.
+    pub receiver: Option<String>,
+    pub devices: usize,
+    pub error: Option<String>,
+}
+
+impl NodeReport {
+    fn of(node: &HidppNode, receiver: Option<ReceiverKind>, devices: usize, error: Option<String>) -> Self {
+        let receiver = receiver.or_else(|| receivers::receiver_kind(node.vendor_id, node.product_id));
+        Self {
+            product_id: format!("{:04x}", node.product_id),
+            path_hash: path_hash(node.path.as_bytes()),
+            short_path_hash: node.short_path.as_ref().map(|path| path_hash(path.as_bytes())),
+            supports_short: node.supports_short,
+            supports_long: node.supports_long,
+            receiver: receiver.map(|kind| kind.family.label().to_owned()),
+            devices,
+            error,
+        }
+    }
+}
+
+static LAST_DETECTION: Mutex<Option<DetectionReport>> = Mutex::new(None);
+
+fn record_detection(mut report: DetectionReport) {
+    if report.duration_ms == 0 && report.at_unix_ms != 0 {
+        report.duration_ms = unix_now_ms().saturating_sub(report.at_unix_ms);
+    }
+    if let Some(error) = &report.error {
+        tracing::info!(%error, nodes = report.nodes.len(), "Logitech detection found no device");
+    }
+    *LAST_DETECTION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(report);
+}
+
+fn last_detection() -> Option<DetectionReport> {
+    LAST_DETECTION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// A short, stable stand-in for a HID path: the first 12 hex digits of its
+/// SHA-256, so diagnostics can tell nodes apart without showing the path.
+pub(crate) fn path_hash(path: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut lowered = path.to_vec();
+    lowered.make_ascii_lowercase();
+    Sha256::digest(&lowered)
+        .iter()
+        .take(6)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Every receiver product id Bridge drives itself, whether or not it found a
+/// device behind one, and the product range it treats as receivers. Empty
+/// when the driver is off.
+pub(crate) fn covered_receivers() -> (Vec<u16>, Option<(u16, u16)>) {
+    if !enabled() {
+        return (Vec::new(), None);
+    }
+    (
+        receivers::known_receiver_products(),
+        Some(receivers::RECEIVER_PRODUCT_RANGE),
+    )
+}
+
+/// One Logitech HID interface as the OS reports it, for diagnostics.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterfaceReport {
+    pub product_id: String,
+    pub usage_page: String,
+    pub usage: String,
+    pub interface_number: i32,
+    pub path_hash: String,
+    pub product: String,
+    /// `hidpp-short`, `hidpp-long`, `hidpp-long-only`, or `null` for any
+    /// other collection (keyboard, mouse, consumer control).
+    pub hidpp_collection: Option<&'static str>,
+    /// `receiver`, `device`, or `ignored`.
+    pub bridge_role: &'static str,
+    pub receiver_family: Option<&'static str>,
+    /// Why Bridge ignores it, when it does.
+    pub ignored_because: Option<&'static str>,
+    /// The node this collection belongs to (its main path's hash), when it is
+    /// part of one.
+    pub node_path_hash: Option<String>,
+    /// Bridge's receiver table covers it, so the panel never opens it.
+    pub covered: bool,
+    /// The control panel has this product open over Bridge's HID socket.
+    pub held_by_panel: bool,
+}
+
+/// Every Logitech HID interface the OS reports and what Bridge makes of it.
+/// Enumeration only: nothing is opened.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diagnostics {
+    pub enabled: bool,
+    pub platform: &'static str,
+    pub split_collections: bool,
+    pub enumeration_error: Option<String>,
+    pub interfaces: Vec<InterfaceReport>,
+    pub held_by_panel: Vec<String>,
+    pub listed_devices: usize,
+    pub last_detection: Option<DetectionReport>,
+    pub last_error: Option<String>,
+}
+
+pub(crate) fn diagnostics(held: &[(u16, u16)]) -> Diagnostics {
+    let (interfaces, enumeration_error) = match transport::enumerate_interfaces() {
+        Ok(interfaces) => (interfaces, None),
+        Err(error) => (Vec::new(), Some(format!("{error:#}"))),
+    };
+    let last = last_detection();
+    let last_error = enumeration_error
+        .clone()
+        .or_else(|| last.as_ref().and_then(|report| report.error.clone()));
+    Diagnostics {
+        enabled: enabled(),
+        platform: std::env::consts::OS,
+        split_collections: transport::SPLIT_COLLECTIONS,
+        enumeration_error,
+        interfaces: interface_reports(&interfaces, transport::SPLIT_COLLECTIONS, held),
+        held_by_panel: held
+            .iter()
+            .map(|(vendor, product)| format!("{vendor:04x}:{product:04x}"))
+            .collect(),
+        listed_devices: inventory().as_ref().map_or(0, |known| known.devices.len()),
+        last_detection: last,
+        last_error,
+    }
+}
+
+pub(crate) fn interface_reports(
+    interfaces: &[transport::Interface],
+    split_collections: bool,
+    held: &[(u16, u16)],
+) -> Vec<InterfaceReport> {
+    let nodes = transport::hidpp_nodes(interfaces, split_collections);
+    let known = receivers::known_receiver_products();
+    interfaces
+        .iter()
+        .filter(|info| info.vendor_id == transport::LOGITECH_VENDOR_ID)
+        .map(|info| {
+            let node = nodes.iter().find(|node| {
+                node.path == info.path || node.short_path.as_deref() == Some(info.path.as_c_str())
+            });
+            let collection = transport::collection_kind(info.usage_page, info.usage);
+            let kind = receivers::receiver_kind(info.vendor_id, info.product_id);
+            let (role, ignored_because) = match (node, collection) {
+                (Some(_), _) if kind.is_some() => ("receiver", None),
+                (Some(_), _) => ("device", None),
+                (None, _) if info.receiver_child => (
+                    "ignored",
+                    Some("a per-device node the Linux driver made under a receiver"),
+                ),
+                (None, Some(_)) => ("ignored", Some("a HID++ collection with no usable sibling")),
+                (None, None) => ("ignored", Some("not a HID++ collection")),
+            };
+            let (first, last) = receivers::RECEIVER_PRODUCT_RANGE;
+            InterfaceReport {
+                product_id: format!("{:04x}", info.product_id),
+                usage_page: format!("{:04x}", info.usage_page),
+                usage: format!("{:04x}", info.usage),
+                interface_number: info.interface_number,
+                path_hash: path_hash(info.path.as_bytes()),
+                product: info.product.clone(),
+                hidpp_collection: collection,
+                bridge_role: role,
+                receiver_family: kind.map(|kind| kind.family.label()),
+                ignored_because,
+                node_path_hash: node.map(|node| path_hash(node.path.as_bytes())),
+                covered: known.contains(&info.product_id)
+                    || (first..=last).contains(&info.product_id),
+                held_by_panel: held.contains(&(info.vendor_id, info.product_id)),
+            }
+        })
+        .collect()
 }
 
 /// The product ids of the HID++ nodes the native driver lists devices for,
@@ -970,6 +1276,7 @@ pub(crate) fn set_inventory_for_test(devices: Vec<NativeDevice>) {
     *inventory() = Some(Inventory {
         signature: Vec::new(),
         probed_at: Instant::now(),
+        partial: false,
         devices,
     });
 }

@@ -57,6 +57,8 @@ const RECEIVER_INFO: u8 = 0xb5;
 const UNIFYING_PAIRING: u8 = 0x20;
 const UNIFYING_EXTENDED: u8 = 0x30;
 const UNIFYING_NAME: u8 = 0x40;
+/// The receiver connection register: byte 1 is the paired-device count.
+const RECEIVER_CONNECTIONS: u8 = 0x02;
 
 /// HID++ 1.0 sensor-resolution register of legacy gaming mice. Only read,
 /// unless `OPENMOUSE_LOGITECH_LEGACY_DPI_WRITE=1` (see [`write_settings`]).
@@ -305,56 +307,140 @@ pub(crate) fn decode_unifying_name(data: &[u8; 16]) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// What the Unifying pairing register said about one slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SlotAnswer {
+    Paired(PairingRecord),
+    /// A record with no device in it, or the receiver's "invalid value" for
+    /// an empty slot.
+    Empty,
+    /// No usable answer (another error, or no reply in time).
+    Unknown,
+}
+
 /// Unifying pairing records, or `None` when the receiver does not implement
 /// the pairing register (some Nano receivers).
+///
+/// A Nano receiver can answer every pairing read as if the slot were empty
+/// (the `0xC534` class bundled with the M220 and MK270 does not keep
+/// Unifying pairing records). So when the register lists nobody, or lists
+/// fewer devices than the receiver's connection count (register `0x02`), the
+/// slots it did not account for are pinged as well.
 async fn unifying_records(chan: &HidppChannel, slots: u8) -> Option<Vec<PairingRecord>> {
-    let mut records = Vec::new();
+    let mut answers = Vec::new();
+    let mut silent = false;
     for slot in 1..=slots {
-        let sub = UNIFYING_PAIRING + slot - 1;
-        let data = match within(
-            REQUEST_TIMEOUT,
-            chan.read_long_sub_register(RECEIVER_DEVICE_INDEX, RECEIVER_INFO, sub, [0, 0]),
-        )
-        .await
-        {
-            Some(Ok(data)) => data,
-            Some(Err(Hidpp10Error::RegisterAccess(
-                ErrorType::InvalidAddress | ErrorType::InvalidSubId,
-            ))) if slot == 1 => return None,
-            Some(Err(_)) => continue,
-            None if slot == 1 => return None,
-            None => break,
+        let answer = match unifying_slot(chan, slot).await {
+            Ok(answer) => answer,
+            Err(SlotFailure::NoRegister) if slot == 1 => return None,
+            Err(SlotFailure::NoRegister) => SlotAnswer::Unknown,
+            Err(SlotFailure::Silent) if slot == 1 => return None,
+            Err(SlotFailure::Silent) => {
+                silent = true;
+                break;
+            }
         };
-        let Some(mut record) = decode_unifying_pairing(slot, &data) else {
-            continue;
-        };
-        record.serial = within(
-            REQUEST_TIMEOUT,
-            chan.read_long_sub_register(
-                RECEIVER_DEVICE_INDEX,
-                RECEIVER_INFO,
-                UNIFYING_EXTENDED + slot - 1,
-                [0, 0],
-            ),
-        )
-        .await
-        .and_then(Result::ok)
-        .and_then(|data| serial_text(&data[1..5]));
-        record.codename = within(
-            REQUEST_TIMEOUT,
-            chan.read_long_sub_register(
-                RECEIVER_DEVICE_INDEX,
-                RECEIVER_INFO,
-                UNIFYING_NAME + slot - 1,
-                [0, 0],
-            ),
-        )
-        .await
-        .and_then(Result::ok)
-        .and_then(|data| decode_unifying_name(&data));
-        records.push(record);
+        answers.push((slot, answer));
     }
+    let mut records: Vec<PairingRecord> = answers
+        .iter()
+        .filter_map(|(_, answer)| match answer {
+            SlotAnswer::Paired(record) => Some(record.clone()),
+            _ => None,
+        })
+        .collect();
+    let connected = connected_count(chan).await;
+    let short_of_count = connected.is_some_and(|count| usize::from(count) > records.len());
+    let to_ping: Vec<u8> = (1..=slots)
+        .filter(|slot| !records.iter().any(|record| record.slot == *slot))
+        .filter(|slot| records.is_empty() || !silent || answers.iter().any(|(a, _)| a == slot))
+        .filter(|slot| {
+            records.is_empty()
+                || short_of_count
+                || !answers
+                    .iter()
+                    .any(|(answered, answer)| answered == slot && *answer == SlotAnswer::Empty)
+        })
+        .collect();
+    for slot in to_ping {
+        if ping(chan, slot).await.is_some() {
+            records.push(PairingRecord {
+                slot,
+                ..PairingRecord::default()
+            });
+        }
+    }
+    records.sort_by_key(|record| record.slot);
     Some(records)
+}
+
+enum SlotFailure {
+    /// The receiver has no pairing register at all.
+    NoRegister,
+    /// Nothing answered in time.
+    Silent,
+}
+
+async fn unifying_slot(chan: &HidppChannel, slot: u8) -> Result<SlotAnswer, SlotFailure> {
+    let sub = UNIFYING_PAIRING + slot - 1;
+    let data = match within(
+        REQUEST_TIMEOUT,
+        chan.read_long_sub_register(RECEIVER_DEVICE_INDEX, RECEIVER_INFO, sub, [0, 0]),
+    )
+    .await
+    {
+        Some(Ok(data)) => data,
+        Some(Err(Hidpp10Error::RegisterAccess(
+            ErrorType::InvalidAddress | ErrorType::InvalidSubId,
+        ))) => return Err(SlotFailure::NoRegister),
+        Some(Err(Hidpp10Error::RegisterAccess(ErrorType::InvalidValue))) => {
+            return Ok(SlotAnswer::Empty);
+        }
+        Some(Err(_)) => return Ok(SlotAnswer::Unknown),
+        None => return Err(SlotFailure::Silent),
+    };
+    let Some(mut record) = decode_unifying_pairing(slot, &data) else {
+        return Ok(SlotAnswer::Empty);
+    };
+    record.serial = within(
+        REQUEST_TIMEOUT,
+        chan.read_long_sub_register(
+            RECEIVER_DEVICE_INDEX,
+            RECEIVER_INFO,
+            UNIFYING_EXTENDED + slot - 1,
+            [0, 0],
+        ),
+    )
+    .await
+    .and_then(Result::ok)
+    .and_then(|data| serial_text(&data[1..5]));
+    record.codename = within(
+        REQUEST_TIMEOUT,
+        chan.read_long_sub_register(
+            RECEIVER_DEVICE_INDEX,
+            RECEIVER_INFO,
+            UNIFYING_NAME + slot - 1,
+            [0, 0],
+        ),
+    )
+    .await
+    .and_then(Result::ok)
+    .and_then(|data| decode_unifying_name(&data));
+    Ok(SlotAnswer::Paired(record))
+}
+
+/// The receiver's count of paired devices (HID++ 1.0 register `0x02`), when
+/// it answers.
+async fn connected_count(chan: &HidppChannel) -> Option<u8> {
+    match within(
+        PING_TIMEOUT,
+        chan.read_register(RECEIVER_DEVICE_INDEX, RECEIVER_CONNECTIONS, [0, 0, 0]),
+    )
+    .await
+    {
+        Some(Ok(data)) => Some(data[1]),
+        _ => None,
+    }
 }
 
 /// Slots that answer a ping. Finds only devices that are awake.
