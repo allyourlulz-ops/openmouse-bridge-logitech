@@ -53,6 +53,24 @@ struct NativeSettingsPayload {
 }
 
 pub fn router(service: BridgeService, origins: &[String]) -> Router {
+    router_with_panel(service, origins, crate::local_panel::PanelAssets::load())
+}
+
+/// [`router`] with the control panel it serves at `/` given (tests pass their
+/// own). The panel's loopback origins are always allowed: only Bridge listens
+/// on its port, so no other site can send them.
+pub fn router_with_panel(
+    service: BridgeService,
+    origins: &[String],
+    panel: crate::local_panel::PanelAssets,
+) -> Router {
+    let mut origins = origins.to_vec();
+    for origin in crate::local_panel::local_origins() {
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
+    let origins = origins.as_slice();
     let allowed: Vec<HeaderValue> = origins
         .iter()
         .filter_map(|origin| origin.parse().ok())
@@ -98,7 +116,16 @@ pub fn router(service: BridgeService, origins: &[String]) -> Router {
         .route("/v1/battery/{device_id}", delete(forget_battery))
         .route("/v1/autostart", put(set_autostart))
         .route("/v1/panel", put(show_panel))
+        .route("/v1/logitech/devices", get(logitech_devices))
+        .route("/v1/logitech/devices/{device_id}", get(logitech_device))
+        .route("/v1/logitech/devices/{device_id}/dpi", put(set_logitech_dpi))
+        .route(
+            "/v1/logitech/devices/{device_id}/report-rate",
+            put(set_logitech_report_rate),
+        )
+        .route("/v1/logitech/devices/{device_id}/image", get(logitech_image))
         .merge(hid_route)
+        .fallback(move |request: Request| crate::local_panel::serve(panel.clone(), request))
         .layer(SetResponseHeaderLayer::if_not_present(
             axum::http::HeaderName::from_static("access-control-allow-private-network"),
             HeaderValue::from_static("true"),
@@ -463,6 +490,210 @@ async fn apply_native_settings(
     Ok(Json(ApiResult { ok: true }))
 }
 
+// ---------------------------------------------------------------------------
+// Native Logitech devices for the local control panel.
+
+#[derive(Debug, Deserialize)]
+struct LogitechListQuery {
+    #[serde(default)]
+    refresh: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LogitechDeviceList {
+    /// False when the native driver is turned off (OPENMOUSE_LOGITECH_NATIVE=0).
+    enabled: bool,
+    devices: Vec<drivers::LogitechDeviceInfo>,
+    /// The `(vendorId, productId)` of every HID++ node these devices are
+    /// reached through, so the panel can leave those nodes to Bridge.
+    covered_products: Vec<CoveredProduct>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct CoveredProduct {
+    vendor_id: u16,
+    product_id: u16,
+}
+
+fn covered_products(devices: &[drivers::LogitechDeviceInfo]) -> Vec<CoveredProduct> {
+    let mut covered: Vec<CoveredProduct> = Vec::new();
+    for device in devices {
+        let product_id = device
+            .receiver
+            .as_ref()
+            .and_then(|receiver| u16::from_str_radix(&receiver.product_id, 16).ok())
+            .unwrap_or(device.product_id);
+        let entry = CoveredProduct {
+            vendor_id: device.vendor_id,
+            product_id,
+        };
+        if !covered.contains(&entry) {
+            covered.push(entry);
+        }
+    }
+    covered
+}
+
+fn logitech_driver_enabled() -> bool {
+    std::env::var("OPENMOUSE_LOGITECH_NATIVE").map_or(true, |value| {
+        !matches!(value.trim(), "0" | "false" | "off" | "no")
+    })
+}
+
+async fn logitech_devices(
+    Query(query): Query<LogitechListQuery>,
+) -> Result<Json<LogitechDeviceList>, (StatusCode, String)> {
+    let refresh = query
+        .refresh
+        .as_deref()
+        .is_some_and(|value| matches!(value, "1" | "true" | "yes"));
+    let devices = tokio::task::spawn_blocking(move || drivers::logitech_devices(refresh))
+        .await
+        .map_err(|error| internal_error(anyhow::anyhow!(error)))?;
+    Ok(Json(LogitechDeviceList {
+        enabled: logitech_driver_enabled(),
+        covered_products: covered_products(&devices),
+        devices,
+    }))
+}
+
+fn logitech_error(error: anyhow::Error) -> (StatusCode, String) {
+    if let Some(set) = error.downcast_ref::<drivers::LogitechSetError>() {
+        let status = match set {
+            drivers::LogitechSetError::UnknownDevice(_) => StatusCode::NOT_FOUND,
+            drivers::LogitechSetError::Unsupported(_) | drivers::LogitechSetError::Rejected(_) => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            drivers::LogitechSetError::Unanswered => StatusCode::GATEWAY_TIMEOUT,
+        };
+        return (status, set.to_string());
+    }
+    if error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|io| io.kind() == std::io::ErrorKind::WouldBlock)
+    {
+        return (StatusCode::CONFLICT, error.to_string());
+    }
+    internal_error(error)
+}
+
+async fn logitech_device(
+    Path(device_id): Path<String>,
+) -> Result<Json<drivers::LogitechDeviceInfo>, (StatusCode, String)> {
+    let id = device_id.clone();
+    tokio::task::spawn_blocking(move || drivers::logitech_device(&id))
+        .await
+        .map_err(|error| internal_error(anyhow::anyhow!(error)))?
+        .map_err(logitech_error)?
+        .map(Json)
+        .ok_or((
+            StatusCode::NOT_FOUND,
+            format!("no Logitech device {device_id} is listed"),
+        ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LogitechDpiPayload {
+    dpi: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LogitechRatePayload {
+    #[serde(alias = "pollingRateHz")]
+    hz: u32,
+}
+
+async fn apply_logitech(
+    device_id: String,
+    dpi: Option<u32>,
+    hz: Option<u32>,
+) -> Result<Json<drivers::LogitechDeviceInfo>, (StatusCode, String)> {
+    let permit = NATIVE_SETTINGS_ADMISSION
+        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(1)))
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| (StatusCode::TOO_MANY_REQUESTS, "native settings are busy".to_owned()))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        drivers::set_logitech_settings(&device_id, dpi, hz)
+    })
+    .await
+    .map_err(|error| internal_error(anyhow::anyhow!(error)))?
+    .map(Json)
+    .map_err(logitech_error)
+}
+
+async fn set_logitech_dpi(
+    Path(device_id): Path<String>,
+    payload: Result<Json<LogitechDpiPayload>, JsonRejection>,
+) -> Result<Json<drivers::LogitechDeviceInfo>, (StatusCode, String)> {
+    let Json(payload) = payload.map_err(invalid_json)?;
+    if payload.dpi == 0 || payload.dpi > 100_000 {
+        return Err((StatusCode::BAD_REQUEST, "dpi is out of range".into()));
+    }
+    apply_logitech(device_id, Some(payload.dpi), None).await
+}
+
+async fn set_logitech_report_rate(
+    Path(device_id): Path<String>,
+    payload: Result<Json<LogitechRatePayload>, JsonRejection>,
+) -> Result<Json<drivers::LogitechDeviceInfo>, (StatusCode, String)> {
+    let Json(payload) = payload.map_err(invalid_json)?;
+    if payload.hz == 0 || payload.hz > 8_000 {
+        return Err((StatusCode::BAD_REQUEST, "hz is out of range".into()));
+    }
+    apply_logitech(device_id, None, Some(payload.hz)).await
+}
+
+/// The generic device icons (assets/device-icons, Bridge's own drawings).
+fn generic_icon(kind: crate::device_images::GenericKind) -> &'static [u8] {
+    use crate::device_images::GenericKind;
+    match kind {
+        GenericKind::Mouse => include_bytes!("../assets/device-icons/mouse.svg"),
+        GenericKind::Keyboard => include_bytes!("../assets/device-icons/keyboard.svg"),
+        GenericKind::Receiver => include_bytes!("../assets/device-icons/receiver.svg"),
+        GenericKind::Headset => include_bytes!("../assets/device-icons/headset.svg"),
+    }
+}
+
+async fn logitech_image(Path(device_id): Path<String>) -> Result<Response<Body>, StatusCode> {
+    let image = tokio::task::spawn_blocking(move || drivers::logitech_device_image(&device_id))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let (bytes, kind, cache) = match image {
+        crate::device_images::DeviceImage::Render(path) => match tokio::fs::read(&path).await {
+            Ok(bytes) if bytes.starts_with(&crate::remote_image::PNG_SIGNATURE) => {
+                (bytes, "image/png", "private, max-age=3600")
+            }
+            _ => (
+                generic_icon(crate::device_images::GenericKind::Mouse).to_vec(),
+                "image/svg+xml",
+                "no-cache",
+            ),
+        },
+        // Generic for now; the render may arrive once the background lookup
+        // finishes, so the panel asks again later.
+        crate::device_images::DeviceImage::Generic(kind) => {
+            (generic_icon(kind).to_vec(), "image/svg+xml", "no-cache")
+        }
+    };
+    Response::builder()
+        .header(header::CONTENT_TYPE, kind)
+        .header(header::CACHE_CONTROL, cache)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        )
+        .body(Body::from(bytes))
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
 fn invalid_json(error: JsonRejection) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, error.body_text())
 }
@@ -672,4 +903,369 @@ mod tests {
         assert!(String::from_utf8_lossy(&message).contains("cannot be reached"));
         std::fs::remove_dir_all(dir).expect("cleanup");
     }
+
+    // --- the local control panel and the Logitech API ----------------------
+
+    fn panel_app() -> (Router, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "bridge-api-panel-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let service = BridgeService::new(BridgeConfig::default(), dir.join("config.json"));
+        let panel = crate::local_panel::PanelAssets::from_files([
+            (
+                "index.html".to_owned(),
+                std::borrow::Cow::Borrowed(&b"<!doctype html><title>OpenMouse Control</title>"[..]),
+            ),
+            (
+                "assets/main-abc.js".to_owned(),
+                std::borrow::Cow::Borrowed(&b"console.log(1)"[..]),
+            ),
+            (
+                "fonts/JetBrainsMono-400.woff2".to_owned(),
+                std::borrow::Cow::Borrowed(&b"wOF2"[..]),
+            ),
+        ]);
+        (
+            router_with_panel(
+                service,
+                &["https://control.openmouse.app".to_owned()],
+                panel,
+            ),
+            dir,
+        )
+    }
+
+    async fn send(
+        app: &Router,
+        method: Method,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut request = Request::builder().method(method).uri(uri);
+        let mut has_host = false;
+        for (name, value) in headers {
+            has_host |= name.eq_ignore_ascii_case("host");
+            request = request.header(*name, *value);
+        }
+        if !has_host {
+            request = request.header(header::HOST, "127.0.0.1:17846");
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from(body)).expect("request"))
+            .await
+            .expect("response");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body")
+            .to_vec();
+        (status, headers, bytes)
+    }
+
+    #[tokio::test]
+    async fn bridge_serves_the_panel_same_origin_with_security_headers() {
+        let (app, dir) = panel_app();
+        let (status, headers, body) = send(&app, Method::GET, "/", &[], vec![]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&body).contains("OpenMouse Control"));
+        assert_eq!(headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+        let csp = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(csp.contains("default-src 'self'"));
+        assert!(csp.contains("frame-ancestors 'none'"));
+        assert!(csp.contains("ws://127.0.0.1:17846"));
+        assert!(!csp.contains("posthog"), "no analytics host in the local policy");
+        assert!(!csp.contains("fonts.googleapis.com"), "fonts are bundled");
+        assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+
+        let (status, headers, body) =
+            send(&app, Method::GET, "/assets/main-abc.js", &[], vec![]).await;
+        assert_eq!((status, body.as_slice()), (StatusCode::OK, &b"console.log(1)"[..]));
+        assert_eq!(headers[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
+        assert!(headers[header::CACHE_CONTROL].to_str().unwrap().contains("immutable"));
+
+        let (status, headers, _) =
+            send(&app, Method::GET, "/fonts/JetBrainsMono-400.woff2", &[], vec![]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CONTENT_TYPE], "font/woff2");
+
+        // App routes get the app; missing files and API paths do not.
+        let (status, _, body) = send(&app, Method::GET, "/games?tab=1", &[], vec![]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&body).contains("OpenMouse Control"));
+        let (status, ..) = send(&app, Method::GET, "/assets/missing.js", &[], vec![]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _, body) = send(&app, Method::GET, "/v1/unknown", &[], vec![]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.is_empty());
+        let (status, ..) = send(&app, Method::GET, "/../config.json", &[], vec![]).await;
+        assert_ne!(status, StatusCode::OK);
+        let (status, ..) = send(&app, Method::GET, "/.env", &[], vec![]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, ..) = send(&app, Method::POST, "/", &[], vec![]).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+        let (status, headers, body) = send(&app, Method::HEAD, "/", &[], vec![]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.is_empty());
+        assert!(headers.contains_key(header::CONTENT_SECURITY_POLICY));
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn without_a_built_panel_the_root_is_not_found() {
+        let dir = std::env::temp_dir().join(format!("bridge-api-nopanel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let service = BridgeService::new(BridgeConfig::default(), dir.join("config.json"));
+        let app = router_with_panel(service, &[], crate::local_panel::PanelAssets::default());
+        let (status, ..) = send(&app, Method::GET, "/", &[], vec![]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn the_local_origin_is_allowed_and_other_sites_are_not() {
+        let (app, dir) = panel_app();
+        for origin in ["http://127.0.0.1:17846", "http://localhost:17846", "https://control.openmouse.app"] {
+            let (status, headers, _) = send(
+                &app,
+                Method::GET,
+                "/v1/logitech/devices",
+                &[("origin", origin)],
+                vec![],
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{origin}");
+            assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], origin);
+        }
+        for origin in [
+            "https://evil.example",
+            "http://127.0.0.1:17847",
+            "http://127.0.0.1",
+            "http://localhost:17846.evil.example",
+            "null",
+        ] {
+            let (status, headers, _) = send(
+                &app,
+                Method::GET,
+                "/v1/logitech/devices",
+                &[("origin", origin)],
+                vec![],
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{origin}");
+            assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+            // Nor may another site write through the new endpoints.
+            let (status, ..) = send(
+                &app,
+                Method::PUT,
+                "/v1/logitech/devices/Logitech%3Ax/dpi",
+                &[("origin", origin), ("content-type", "application/json")],
+                br#"{"dpi":800}"#.to_vec(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{origin}");
+        }
+        // A preflight from another site gets no CORS grant.
+        let (_, headers, _) = send(
+            &app,
+            Method::OPTIONS,
+            "/v1/logitech/devices/x/dpi",
+            &[
+                ("origin", "https://evil.example"),
+                ("access-control-request-method", "PUT"),
+            ],
+            vec![],
+        )
+        .await;
+        assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+        // DNS rebinding: a page served under another host name gets nothing,
+        // the panel included.
+        for host in ["evil.example", "evil.example:17846", "127.0.0.1.nip.io:17846"] {
+            let (status, ..) = send(&app, Method::GET, "/", &[("host", host)], vec![]).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{host}");
+            let (status, ..) =
+                send(&app, Method::GET, "/v1/logitech/devices", &[("host", host)], vec![]).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{host}");
+        }
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn the_hid_socket_accepts_the_local_origin() {
+        let (app, dir) = panel_app();
+        // Not a real upgrade, so the socket itself refuses (not 403): the
+        // origin check passed.
+        let (status, ..) = send(
+            &app,
+            Method::GET,
+            "/v1/hid",
+            &[("origin", "http://127.0.0.1:17846")],
+            vec![],
+        )
+        .await;
+        assert_ne!(status, StatusCode::FORBIDDEN);
+        let (status, ..) = send(
+            &app,
+            Method::GET,
+            "/v1/hid",
+            &[("origin", "https://evil.example")],
+            vec![],
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn logitech_devices_are_listed_with_their_settings_and_pictures() {
+        let _serial = crate::drivers::TEST_NATIVE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (mx, g502) = crate::drivers::logitech_test_support::test_device();
+        crate::drivers::logitech_test_support::set_live_for_test(&mx, 85, 1600, 1000);
+        let (app, dir) = panel_app();
+        let (status, headers, body) = send(
+            &app,
+            Method::GET,
+            "/v1/logitech/devices",
+            &[("origin", "http://127.0.0.1:17846")],
+            vec![],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        let list: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(list["enabled"], true);
+        let devices = list["devices"].as_array().unwrap();
+        assert_eq!(devices.len(), 2);
+        let first = &devices[0];
+        assert_eq!(first["id"], mx.as_str());
+        assert_eq!(first["name"], "Logitech MX Master 3");
+        assert_eq!(first["kind"], "mouse");
+        assert_eq!(first["pointer"], true);
+        assert_eq!(first["vendorId"], 0x046d);
+        assert_eq!(first["productId"], 0x4082);
+        assert_eq!(first["modelId"], "0b023");
+        assert_eq!(first["connection"], "receiver");
+        assert_eq!(first["receiver"]["name"], "Unifying Receiver");
+        assert_eq!(first["receiver"]["productId"], "c52b");
+        assert_eq!(first["battery"]["percent"], 85);
+        assert_eq!(first["dpi"]["current"], 1600);
+        assert_eq!(first["dpi"]["ranges"][0]["step"], 50);
+        assert_eq!(first["dpi"]["min"], 200);
+        assert_eq!(first["dpi"]["max"], 8000);
+        assert_eq!(first["dpi"]["writable"], true);
+        assert_eq!(first["reportRate"]["current"], 1000);
+        assert_eq!(first["reportRate"]["options"], serde_json::json!([125, 500, 1000]));
+        assert_eq!(first["switchMode"], serde_json::Value::Null);
+        assert_eq!(first["online"], true);
+        assert_eq!(devices[1]["id"], g502.as_str());
+        assert_eq!(devices[1]["connection"], "usb");
+        assert_eq!(devices[1]["dpi"], serde_json::Value::Null);
+        assert_eq!(
+            list["coveredProducts"],
+            serde_json::json!([
+                {"vendorId": 0x046d, "productId": 0xc52b},
+                {"vendorId": 0x046d, "productId": 0xc08b}
+            ])
+        );
+
+        // The picture: the generic icon here (tests never download renders).
+        let image = first["imageUrl"].as_str().unwrap().to_owned();
+        let (status, headers, body) = send(&app, Method::GET, &image, &[], vec![]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CONTENT_TYPE], "image/svg+xml");
+        assert!(String::from_utf8_lossy(&body).contains("<svg"));
+        let (status, ..) = send(
+            &app,
+            Method::GET,
+            "/v1/logitech/devices/Logitech%3Anope/image",
+            &[],
+            vec![],
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Unknown devices and bad values are refused before any hardware.
+        let (status, ..) = send(
+            &app,
+            Method::GET,
+            "/v1/logitech/devices/Logitech%3Anope",
+            &[],
+            vec![],
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let json = [("content-type", "application/json")];
+        let (status, _, message) = send(
+            &app,
+            Method::PUT,
+            "/v1/logitech/devices/Logitech%3Anope/dpi",
+            &json,
+            br#"{"dpi":800}"#.to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{}", String::from_utf8_lossy(&message));
+        let (status, ..) = send(
+            &app,
+            Method::PUT,
+            "/v1/logitech/devices/Logitech%3Anope/report-rate",
+            &json,
+            br#"{"hz":1000}"#.to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        for (path, payload) in [
+            ("dpi", r#"{"dpi":0}"#),
+            ("dpi", r#"{"dpi":"fast"}"#),
+            ("report-rate", r#"{"hz":0}"#),
+            ("report-rate", r#"{"hz":9000}"#),
+        ] {
+            let (status, ..) = send(
+                &app,
+                Method::PUT,
+                &format!("/v1/logitech/devices/{}/{path}", crate::drivers::logitech_test_support::encode(&mx)),
+                &json,
+                payload.as_bytes().to_vec(),
+            )
+            .await;
+            assert!(
+                matches!(status, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY),
+                "{path} {payload}: {status}"
+            );
+        }
+        crate::drivers::logitech_test_support::clear();
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn an_open_panel_session_on_the_same_receiver_keeps_bridge_off_it() {
+        let _serial = crate::drivers::TEST_NATIVE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (mx, _) = crate::drivers::logitech_test_support::test_device();
+        let _session = crate::drivers::logitech_test_support::hold_open(0x046d, 0xc52b);
+        let (app, dir) = panel_app();
+        let (status, _, message) = send(
+            &app,
+            Method::PUT,
+            &format!("/v1/logitech/devices/{}/dpi", crate::drivers::logitech_test_support::encode(&mx)),
+            &[("content-type", "application/json")],
+            br#"{"dpi":800}"#.to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(String::from_utf8_lossy(&message).contains("open over WebHID"));
+        drop(_session);
+        crate::drivers::logitech_test_support::clear();
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
 }

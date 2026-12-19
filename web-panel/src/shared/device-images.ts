@@ -1,3 +1,4 @@
+import { logitechBridgeImageFor } from "../features/logitech-bridge/logitech-bridge.ts";
 /**
  * Top-down product art for the persistent device panel.
  *
@@ -381,6 +382,9 @@ export function deviceImageCandidates(
   const push = (url: string) => {
     if (url && !urls.includes(url)) urls.push(url);
   };
+  // Logitech build: Bridge's picture of a device it drives natively first.
+  const bridgeImage = logitechBridgeImageFor(displayName);
+  if (bridgeImage) push(bridgeImage);
   const resolved = resolveDeviceImageFilename(device, displayName);
   if (resolved !== UNKNOWN_DEVICE_FILENAME && resolved !== UNKNOWN_KEYBOARD_FILENAME) {
     push(imageUrl(resolved));
@@ -397,6 +401,8 @@ export function deviceImage(
   displayName = "",
   kind: DeviceImageKind = "mouse",
 ): string {
+  const bridgeImage = logitechBridgeImageFor(displayName);
+  if (bridgeImage) return bridgeImage;
   return imageUrl(withPlaceholder(resolveDeviceImageFilename(device, displayName), displayName, kind));
 }
 

@@ -4,7 +4,8 @@ import "./platform/analytics";
 import "./styles/index.css";
 import { App } from "./app/App";
 import { UnsupportedNotice } from "./app/UnsupportedNotice";
-import { installBridgeHid, isBridgeHidActive } from "./features/bridge/bridge-hid";
+import { installBridgeHid, isBridgeHidActive, setBridgeDeviceExtension } from "./features/bridge/bridge-hid";
+import { augmentBridgeDevices } from "./features/logitech-bridge/logitech-bridge";
 import {
   onLocalNetworkPermissionGranted,
   refreshLocalNetworkPermission,
@@ -64,6 +65,8 @@ onLocalNetworkPermissionGranted(() => {
   }, 2000);
 });
 void refreshLocalNetworkPermission();
+// Logitech build: list the Logitech devices Bridge drives natively.
+setBridgeDeviceExtension(augmentBridgeDevices);
 void installBridgeHid({ force: true }).then(async (hasHid) => {
   await ensureDisplayLocale(initialUiLocale());
   const notice = unsupportedNotice({

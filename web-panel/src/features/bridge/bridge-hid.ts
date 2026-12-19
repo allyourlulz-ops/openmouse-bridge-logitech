@@ -24,6 +24,33 @@ import { describeHidDevice, markHidActivity } from "../../device/hid-diagnostics
 
 
 const BRIDGE_SOCKET_URL = "ws://127.0.0.1:17846/v1/hid";
+
+/**
+ * Adds devices Bridge drives natively over its REST API (the Logitech
+ * build's HID++ driver) to the socket's HID list, and may take out the HID
+ * nodes those are reached through. Logitech build only; see
+ * features/logitech-bridge.
+ */
+export type BridgeDeviceExtension = (devices: HIDDevice[]) => Promise<{
+  devices: HIDDevice[];
+  added: HIDDevice[];
+  removed: HIDDevice[];
+}>;
+
+let deviceExtension: BridgeDeviceExtension | null = null;
+
+export function setBridgeDeviceExtension(extension: BridgeDeviceExtension | null): void {
+  deviceExtension = extension;
+}
+
+async function extendDevices(devices: HIDDevice[]): Promise<{ devices: HIDDevice[]; added: HIDDevice[]; removed: HIDDevice[] }> {
+  if (!deviceExtension) return { devices, added: [], removed: [] };
+  try {
+    return await deviceExtension(devices);
+  } catch {
+    return { devices, added: [], removed: [] };
+  }
+}
 const CONNECT_TIMEOUT_MS = 1_500;
 /** Generous: a native open walks every interface of the device. */
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -482,7 +509,11 @@ class BridgeHid implements HID {
 
   async #listDevices(): Promise<HIDDevice[]> {
     const reply = await this.#client.request(listCommand(HID_FILTERS));
-    const { devices, added, removed } = this.#client.reconcile(reply.devices ?? []);
+    const { devices: hidDevices, added: hidAdded, removed: hidRemoved } = this.#client.reconcile(reply.devices ?? []);
+    const extended = await extendDevices(hidDevices);
+    const devices = extended.devices;
+    const added = [...hidAdded.filter((device) => devices.includes(device as HIDDevice)), ...extended.added];
+    const removed = [...hidRemoved, ...extended.removed];
     if (this.#enumerated) {
       for (const device of added) this.#emit("connect", device);
       for (const device of removed) this.#emit("disconnect", device);
@@ -494,10 +525,12 @@ class BridgeHid implements HID {
 
   async requestDevice(options: { filters: HIDDeviceFilter[] }): Promise<HIDDevice[]> {
     const reply = await this.#client.request(listCommand(options.filters));
-    const { devices } = this.#client.reconcile(reply.devices ?? []);
+    const { devices: hidDevices } = this.#client.reconcile(reply.devices ?? []);
+    const extended = await extendDevices(hidDevices);
     this.#enumerated = true;
     this.#startPolling();
-    return devices.filter((device) => options.filters.some((filter) => matchesFilter(device, filter)));
+    return extended.devices.filter((device) => !(hidDevices as HIDDevice[]).includes(device)
+      || options.filters.some((filter) => matchesFilter(device, filter)));
   }
 
   addEventListener(type: "connect" | "disconnect", listener: (event: HIDConnectionEvent) => void): void {

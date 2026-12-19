@@ -533,6 +533,9 @@ fn report_rate_and_register_decoders() {
 
 #[test]
 fn targets_resolve_by_id_name_or_the_only_pointing_device() {
+    let _serial = crate::drivers::TEST_NATIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let (chan, _) = channel(0xc52b, unifying_bus());
     let kind = receivers::receiver_kind(0x046d, 0xc52b).unwrap();
     let found = run(probe::list_receiver(&chan, kind));
@@ -620,4 +623,127 @@ fn a_vid_pid_device_id_names_a_device_pid_but_never_a_receiver() {
     assert_eq!(super::product_id_in("Logitech:046d:c52b.1"), None);
     assert_eq!(super::product_id_in("Logitech:2B0C1A0D"), None);
     assert_eq!(super::product_id_in("Razer:1532:00b7"), None);
+}
+
+// --- capabilities and the panel's device list --------------------------------
+
+#[test]
+fn capabilities_of_a_hidpp20_mouse_come_from_its_features() {
+    let (chan, bus) = channel(0xc52b, unifying_bus());
+    let caps = run(probe::read_capabilities(&chan, 1, false)).unwrap();
+    assert_eq!(
+        caps.dpi_ranges,
+        [probe::DpiSpan {
+            min: 200,
+            max: 8000,
+            step: 50
+        }]
+    );
+    assert!(caps.dpi_values.is_empty());
+    assert!(caps.dpi_writable);
+    assert_eq!(caps.report_rates, [125, 250, 500, 1000]);
+    assert!(caps.report_rate_writable);
+    assert!(bus.lock().unwrap().writes.is_empty(), "reading capabilities writes nothing");
+}
+
+#[test]
+fn capabilities_of_an_older_hidpp20_mouse_list_its_values() {
+    let (chan, bus) = channel(0xc08b, wired_mouse(older_features()));
+    let caps = run(probe::read_capabilities(&chan, 0xff, false)).unwrap();
+    assert!(caps.dpi_ranges.is_empty());
+    assert_eq!(caps.dpi_values, [400, 800, 1600, 3200]);
+    assert_eq!(caps.report_rates, [125, 500, 1000]);
+    assert!(bus.lock().unwrap().writes.is_empty());
+}
+
+#[test]
+fn a_hidpp10_mouse_offers_no_writes_unless_legacy_writes_are_on() {
+    let (chan, _) = channel(0xc52b, unifying_bus());
+    let caps = run(probe::read_capabilities(&chan, 2, false)).unwrap();
+    assert!(!caps.dpi_writable && caps.dpi_ranges.is_empty());
+    assert!(!caps.report_rate_writable && caps.report_rates.is_empty());
+    let caps = run(probe::read_capabilities(&chan, 2, true)).unwrap();
+    assert!(caps.dpi_writable);
+    assert_eq!(caps.dpi_ranges[0].step, 25);
+}
+
+#[test]
+fn an_asleep_device_has_no_capabilities() {
+    let (chan, _) = channel(0xc52b, unifying_bus());
+    assert!(matches!(
+        run(probe::read_capabilities(&chan, 3, false)),
+        Err(ProbeError::Unanswered)
+    ));
+}
+
+#[test]
+fn report_rate_lists_decode_to_hz() {
+    use hidpp::feature::{
+        extended_report_rate::ExtendedReportRateList, report_rate::ReportRateList,
+    };
+    assert_eq!(
+        probe::extended_list_hz(ExtendedReportRateList::HZ_1000 | ExtendedReportRateList::HZ_8000),
+        [1000, 8000]
+    );
+    // 3 ms and 6 ms are not whole rates and are left out.
+    assert_eq!(
+        probe::interval_list_hz(ReportRateList::from_bits_retain(0b1010_0111)),
+        [125, 500, 1000]
+    );
+}
+
+#[test]
+fn the_panel_list_carries_receiver_model_and_live_settings() {
+    let _serial = crate::drivers::TEST_NATIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (mx, g502) = super::test_device();
+    super::set_live_for_test(
+        &mx,
+        probe::Status {
+            battery: Some(Battery {
+                percent: 85,
+                charging: true,
+            }),
+            dpi: Some(1000),
+            polling_rate_hz: Some(1000),
+            name: Some("MX Master 3".into()),
+        },
+        Some(probe::Capabilities {
+            dpi_ranges: vec![probe::DpiSpan {
+                min: 200,
+                max: 8000,
+                step: 50,
+            }],
+            dpi_values: vec![],
+            dpi_writable: true,
+            report_rates: vec![125, 1000],
+            report_rate_writable: true,
+        }),
+    );
+    let infos = super::infos();
+    let mx_info = infos.iter().find(|info| info.id == mx).unwrap();
+    assert_eq!(mx_info.name, "Logitech MX Master 3");
+    assert_eq!(mx_info.connection, "receiver");
+    assert_eq!(mx_info.product_id, 0x4082);
+    assert_eq!(mx_info.model_id, "0b023");
+    assert_eq!(mx_info.product_ids, ["b023", "4082"]);
+    let receiver = mx_info.receiver.as_ref().unwrap();
+    assert_eq!((receiver.product_id.as_str(), receiver.slot), ("c52b", 1));
+    assert_eq!(mx_info.battery.as_ref().map(|b| (b.percent, b.charging)), Some((85, true)));
+    let dpi = mx_info.dpi.as_ref().unwrap();
+    assert_eq!((dpi.current, dpi.min, dpi.max, dpi.writable), (Some(1000), Some(200), Some(8000), true));
+    let rate = mx_info.report_rate.as_ref().unwrap();
+    assert_eq!((rate.current, rate.options.clone()), (Some(1000), vec![125, 1000]));
+    assert_eq!(mx_info.image_url, "/v1/logitech/devices/Logitech%3A12345678/image");
+    assert_eq!(mx_info.protocol, Some("hidpp20"));
+
+    let g502_info = infos.iter().find(|info| info.id == g502).unwrap();
+    assert_eq!(g502_info.connection, "usb");
+    assert_eq!(g502_info.product_id, 0xc08b);
+    assert_eq!(g502_info.model_id, "c08b");
+    assert!(g502_info.receiver.is_none());
+    assert!(g502_info.dpi.is_none() && g502_info.battery.is_none());
+    assert_eq!(g502_info.online, None);
+    super::set_inventory_for_test(Vec::new());
 }

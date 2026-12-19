@@ -2153,6 +2153,29 @@ pub(crate) fn hold_client_session() -> impl Sized {
     ActiveSessionGuard::new()
 }
 
+/// Registers a device as opened by a panel session until the guard drops.
+#[cfg(test)]
+pub(crate) fn hold_open_device_for_test(vendor_id: u16, product_id: u16) -> impl Sized {
+    struct Held(u64);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            note_session_ended(self.0);
+        }
+    }
+    let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed) + 1_000_000;
+    note_device_opened(
+        session_id,
+        &DeviceSummary {
+            key: format!("test-{session_id}"),
+            vendor_id,
+            product_id,
+            product_name: "Test receiver".into(),
+            collections: Vec::new(),
+        },
+    );
+    Held(session_id)
+}
+
 pub async fn serve(mut socket: WebSocket) {
     let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
     let Ok(_active) = tokio::task::spawn_blocking(ActiveSessionGuard::new).await else {

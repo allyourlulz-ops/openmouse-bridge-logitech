@@ -19,6 +19,7 @@ import { expandSharedLightspeed, SharedLightspeedDevice } from "./shared-lightsp
 import { MchoseKeyboardClient } from "./mchose-keyboard.ts";
 import { AttackSharkR82KeyboardClient } from "./attackshark-r82-keyboard.ts";
 import type { PulsarClient, SupportedClient } from "@openmouse/protocol/drivers/registry";
+import { isLogitechBridgeDevice, LogitechBridgeClient } from "../features/logitech-bridge/logitech-bridge.ts";
 export { describeHidDevice } from "./hid-diagnostics.ts";
 export { type PulsarClient, type SupportedClient };
 
@@ -93,6 +94,8 @@ async function bridgeRazerClient(device: HIDDevice): Promise<SupportedClient | n
 }
 
 export async function createMouseClient(device: HIDDevice): Promise<SupportedClient | null> {
+  // Logitech build: a device Bridge drives natively over its REST API.
+  if (isLogitechBridgeDevice(device)) return new LogitechBridgeClient(device) as unknown as SupportedClient;
   if (device instanceof SharedLightspeedDevice) {
     if (device.kind !== "mouse") return null;
     const { LogitechHidppClient } = await import("@openmouse/protocol/drivers/logitech/hidpp");
@@ -102,6 +105,7 @@ export async function createMouseClient(device: HIDDevice): Promise<SupportedCli
   return (await loadRegistry()).createSupportedClient(device);
 }
 export async function createSupportedClient(device: HIDDevice): Promise<SupportedClient | null> {
+  if (isLogitechBridgeDevice(device)) return createMouseClient(device);
   if (device instanceof SharedLightspeedDevice) return createMouseClient(device);
   // The interface of a receiver that already answered as a mouse is not a
   // keyboard guess any more.
@@ -164,6 +168,7 @@ export function isKeyboardClient(client: SupportedClient | KeyboardClient): clie
  * `MouseStatus` would surface mouse cards for a device that has none.
  */
 export function createKeyboardClient(device: HIDDevice): KeyboardClient | null {
+  if (isLogitechBridgeDevice(device)) return null;
   if (device instanceof SharedLightspeedDevice) {
     return device.kind === "keyboard" ? new LogitechKeyboardClient(device, {
       slot: device.slot, productId: device.modelProductId!,
@@ -194,6 +199,7 @@ export function createKeyboardClient(device: HIDDevice): KeyboardClient | null {
 }
 
 export async function clientSupportScore(device: HIDDevice): Promise<number> {
+  if (isLogitechBridgeDevice(device)) return 30_000;
   if (device instanceof SharedLightspeedDevice) return device.isOnline ? 900 : 0;
   // Keyboard command interfaces win over generic mouse HID++/Razer registries.
   // A remembered mouse receiver lists and connects through the interface that
@@ -320,5 +326,6 @@ export async function listLogicalDevices(devices: HIDDevice[] = []): Promise<HID
 
 /** Brand label for a connected client; the registry answers once loaded. */
 export async function deviceBrand(client: SupportedClient): Promise<string> {
+  if ((client as unknown) instanceof LogitechBridgeClient) return "Logitech";
   return (await loadRegistry()).deviceBrand(client);
 }

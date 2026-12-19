@@ -29,7 +29,6 @@ use crate::runtime::{
     BridgeCommand, UpdateEvent, WINDOW_WIDTH, notify_natively, open_logs, service_label,
 };
 
-const OPENMOUSE_URL: &str = "https://control.openmouse.app/?from=bridge";
 
 const SITE_CONNECT_GRACE: Duration = Duration::from_secs(20);
 
@@ -656,7 +655,9 @@ impl PanelView {
     }
 
     fn open_site(&mut self, announce: bool, cx: &mut Context<Self>) {
-        cx.open_url(OPENMOUSE_URL);
+        // The panel Bridge serves itself, unless OPENMOUSE_PANEL_URL says
+        // otherwise (openmouse_bridge::local_panel).
+        cx.open_url(&openmouse_bridge::local_panel::panel_url());
         self.welcome_failed = false;
         self.site_opened_at = Some(Instant::now());
         let connected = self

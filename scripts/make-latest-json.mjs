@@ -79,6 +79,9 @@ function main() {
   }
   const notes = changelogEntry(readFileSync("CHANGELOG.md", "utf8"), version);
   const upstreams = readUpstreams(readFileSync("packaging/logitech/upstreams.env", "utf8"));
+  for (const key of ["OPENMOUSE_BRIDGE_SHA", "OPENLOGI_SHA", "OPENMOUSE_WEB_SHA"]) {
+    if (!/^[0-9a-f]{40}$/.test(upstreams[key] ?? "")) throw new Error(`upstreams.env has no ${key}`);
+  }
   const latest = buildLatest({ version, repo, assetsDir, notes });
   const footer = [
     "",
@@ -88,6 +91,10 @@ function main() {
     "",
     `- OpenMouse Bridge: [\`${upstreams.OPENMOUSE_BRIDGE_SHA}\`](https://github.com/${upstreams.OPENMOUSE_BRIDGE_REPO}/commit/${upstreams.OPENMOUSE_BRIDGE_SHA})`,
     `- OpenLogi: [\`${upstreams.OPENLOGI_SHA}\`](https://github.com/${upstreams.OPENLOGI_REPO}/commit/${upstreams.OPENLOGI_SHA})`,
+    `- OpenMouse web panel: [\`${upstreams.OPENMOUSE_WEB_SHA}\`](https://github.com/${upstreams.OPENMOUSE_WEB_REPO}/commit/${upstreams.OPENMOUSE_WEB_SHA})`,
+    "",
+    "The control panel Bridge serves at http://127.0.0.1:17846/ is the OpenMouse web panel",
+    "(`web-panel/`, AGPL-3.0-or-later; its source is in this repository). Bridge itself is MIT.",
     "",
     "Unofficial and untested on real hardware. `OpenMouseBridge-Logitech-*.zip` has both",
     "platforms; the `-full` zips are what the in-app updater installs.",

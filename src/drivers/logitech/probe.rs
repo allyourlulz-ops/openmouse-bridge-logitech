@@ -1056,6 +1056,124 @@ async fn write_dpi_v10(
     confirm("DPI", u32::from(value), kept)
 }
 
+/// A stepped DPI range the sensor accepts (`step` 0 for a single value).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DpiSpan {
+    pub min: u32,
+    pub max: u32,
+    pub step: u32,
+}
+
+/// What the device itself says it can be set to. Every list comes from the
+/// device (a feature it confirmed); nothing here is guessed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Capabilities {
+    /// ExtendedAdjustableDpi (0x2202) ranges.
+    pub dpi_ranges: Vec<DpiSpan>,
+    /// AdjustableDpi (0x2201) values, or the fixed values among 0x2202's.
+    pub dpi_values: Vec<u32>,
+    /// Whether a DPI write would go through (the same checks `write_settings`
+    /// makes before writing).
+    pub dpi_writable: bool,
+    /// Report rates the current connection supports, in Hz.
+    pub report_rates: Vec<u32>,
+    pub report_rate_writable: bool,
+}
+
+/// The report rates an ExtendedAdjustableReportRate list names.
+pub(crate) fn extended_list_hz(list: ExtendedReportRateList) -> Vec<u32> {
+    [125, 250, 500, 1000, 2000, 4000, 8000]
+        .into_iter()
+        .filter(|hz| extended_rate_for(*hz).is_some_and(|(_, flag)| list.contains(flag)))
+        .collect()
+}
+
+/// The report rates a ReportRate (0x8060) interval list names, fastest last.
+pub(crate) fn interval_list_hz(list: ReportRateList) -> Vec<u32> {
+    let mut rates: Vec<u32> = (1u8..=8)
+        .filter(|ms| list.bits() & (1 << (ms - 1)) != 0)
+        .filter(|ms| 1000 % u32::from(*ms) == 0)
+        .filter_map(interval_hz)
+        .collect();
+    rates.sort_unstable();
+    rates
+}
+
+/// Reads what DPI and report rate the device at `index` accepts, through the
+/// same features `write_settings` writes with. Read-only.
+pub(crate) async fn read_capabilities(
+    chan: &Arc<HidppChannel>,
+    index: u8,
+    allow_legacy_dpi_write: bool,
+) -> Result<Capabilities, ProbeError> {
+    match ping(chan, index).await {
+        None => Err(ProbeError::Unanswered),
+        Some(Generation::V10) => {
+            let mut caps = Capabilities::default();
+            if allow_legacy_dpi_write
+                && let Some(Ok(data)) = within(
+                    REQUEST_TIMEOUT,
+                    chan.read_long_register(index, LEGACY_DPI_REGISTER, [0; 3]),
+                )
+                .await
+                && decode_legacy_dpi(&data).is_some()
+            {
+                caps.dpi_ranges.push(DpiSpan {
+                    min: 100,
+                    max: 12_000,
+                    step: 25,
+                });
+                caps.dpi_writable = true;
+            }
+            Ok(caps)
+        }
+        Some(Generation::V20) => {
+            let mut device = open_v20(chan, index).await?;
+            let mut caps = Capabilities::default();
+            if let Some(extended) = feature::<ExtendedDpiFeature>(&mut device).await {
+                if let Some(Ok(ranges)) = within(
+                    REQUEST_TIMEOUT,
+                    extended.get_sensor_dpi_ranges(0, DpiDirection::X),
+                )
+                .await
+                {
+                    for range in ranges {
+                        match range {
+                            DpiRange::Fixed(value) => caps.dpi_values.push(u32::from(value)),
+                            DpiRange::Stepped { from, to, step } => caps.dpi_ranges.push(DpiSpan {
+                                min: u32::from(from),
+                                max: u32::from(to),
+                                step: u32::from(step),
+                            }),
+                        }
+                    }
+                    caps.dpi_writable = !caps.dpi_ranges.is_empty() || !caps.dpi_values.is_empty();
+                }
+            } else if let Some(adjustable) = feature::<AdjustableDpiFeature>(&mut device).await
+                && let Some(Ok(list)) = within(REQUEST_TIMEOUT, adjustable.get_sensor_dpi_list(0)).await
+            {
+                caps.dpi_values = list.into_iter().filter(|v| *v > 0).map(u32::from).collect();
+                caps.dpi_writable = !caps.dpi_values.is_empty();
+            }
+            caps.dpi_values.sort_unstable();
+            caps.dpi_values.dedup();
+            if let Some(extended) = feature::<ExtendedReportRateFeature>(&mut device).await {
+                if let Some(Ok(list)) =
+                    within(REQUEST_TIMEOUT, extended.get_actual_report_rate_list()).await
+                {
+                    caps.report_rates = extended_list_hz(list);
+                }
+            } else if let Some(interval) = feature::<ReportRateFeature>(&mut device).await
+                && let Some(Ok(list)) = within(REQUEST_TIMEOUT, interval.get_report_rate_list()).await
+            {
+                caps.report_rates = interval_list_hz(list);
+            }
+            caps.report_rate_writable = !caps.report_rates.is_empty();
+            Ok(caps)
+        }
+    }
+}
+
 /// Whether a HID++ 1.0 battery register is present, for the status path to
 /// tell "no battery" from "not answering".
 #[allow(dead_code)]

@@ -12,7 +12,7 @@
 //! Set `OPENMOUSE_LOGITECH_NATIVE=0` to turn the driver off and use only the
 //! helper, as Bridge did before.
 
-mod probe;
+pub(crate) mod probe;
 mod receivers;
 mod transport;
 
@@ -481,6 +481,488 @@ pub(super) fn remember_switch_mode(device_id: &str, mode: Option<String>) {
     modes
         .get_or_insert_with(HashMap::new)
         .insert(device_id.to_owned(), (Instant::now(), mode));
+}
+
+// ---------------------------------------------------------------------------
+// The device list the local control panel reads (`/v1/logitech/devices`).
+
+/// What the last live read of a device found, kept so the list can show it
+/// without talking to the hardware.
+#[derive(Clone, Debug, Default)]
+struct Live {
+    status: Option<probe::Status>,
+    capabilities: Option<probe::Capabilities>,
+    online: Option<bool>,
+    checked_at: Option<u64>,
+}
+
+static LIVE: Mutex<Option<HashMap<String, Live>>> = Mutex::new(None);
+
+fn live() -> std::sync::MutexGuard<'static, Option<HashMap<String, Live>>> {
+    LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// A battery reading as the panel API serves it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatteryInfo {
+    pub percent: u8,
+    pub charging: bool,
+}
+
+/// A DPI range the sensor accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DpiRangeInfo {
+    pub min: u32,
+    pub max: u32,
+    /// 0 when the range is a single value.
+    pub step: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DpiInfo {
+    pub current: Option<u32>,
+    /// Stepped ranges (ExtendedAdjustableDpi).
+    pub ranges: Vec<DpiRangeInfo>,
+    /// Discrete values (AdjustableDpi, or fixed entries of the ranges).
+    pub values: Vec<u32>,
+    pub min: Option<u32>,
+    pub max: Option<u32>,
+    /// Whether `PUT .../dpi` can change it.
+    pub writable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportRateInfo {
+    pub current: Option<u32>,
+    pub options: Vec<u32>,
+    pub writable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiverInfo {
+    pub name: &'static str,
+    pub product_id: String,
+    /// The pairing slot (device index) behind the receiver.
+    pub slot: u8,
+}
+
+/// One native Logitech device, as the local control panel lists it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogitechDeviceInfo {
+    pub id: String,
+    pub name: String,
+    /// `mouse`, `trackball`, `touchpad`, `keyboard`, `numpad`, `presenter`,
+    /// `remote`, `headset`, `other` or `unknown`.
+    pub kind: &'static str,
+    /// A pointing device (what DPI and report rate are for).
+    pub pointer: bool,
+    pub vendor_id: u16,
+    /// The product id that names the device itself: its wireless PID behind
+    /// a receiver, else its USB or Bluetooth PID.
+    pub product_id: u16,
+    /// `{extended model id:x}{product id:04x}` when the device reported its
+    /// DeviceInformation, else the product id in hex.
+    pub model_id: String,
+    /// Every product id the device reported, in hex.
+    pub product_ids: Vec<String>,
+    /// `usb`, `bluetooth` or `receiver`.
+    pub connection: &'static str,
+    pub receiver: Option<ReceiverInfo>,
+    /// `hidpp20`, `hidpp10`, or null when the device did not answer when
+    /// it was listed (asleep, out of range).
+    pub protocol: Option<&'static str>,
+    /// Whether the last read reached it; null before the first.
+    pub online: Option<bool>,
+    pub battery: Option<BatteryInfo>,
+    pub dpi: Option<DpiInfo>,
+    pub report_rate: Option<ReportRateInfo>,
+    /// Logitech LightForce switch mode, where the helper reported one.
+    pub switch_mode: Option<String>,
+    /// Same-origin URL of its picture (a product render or a generic icon).
+    pub image_url: String,
+    /// Seconds since the epoch of the last live read.
+    pub checked_at: Option<u64>,
+}
+
+fn kind_slug(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Mouse => "mouse",
+        Kind::Trackball => "trackball",
+        Kind::Touchpad => "touchpad",
+        Kind::Keyboard => "keyboard",
+        Kind::Numpad => "numpad",
+        Kind::Presenter => "presenter",
+        Kind::Remote => "remote",
+        Kind::Headset => "headset",
+        Kind::Other => "other",
+        Kind::Unknown => "unknown",
+    }
+}
+
+/// Bluetooth Logitech devices use `0xBxxx` product ids.
+fn connection_of(device: &NativeDevice) -> &'static str {
+    if device.receiver.is_some() {
+        "receiver"
+    } else if (0xb000..=0xbfff).contains(&device.node.product_id) {
+        "bluetooth"
+    } else {
+        "usb"
+    }
+}
+
+/// The path the picture of `device_id` is served under.
+pub fn image_path(device_id: &str) -> String {
+    format!("/v1/logitech/devices/{}/image", percent_encode(device_id))
+}
+
+/// Percent-encodes everything outside the URL-safe set (ids carry `:`).
+pub fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn dpi_info(status: Option<&probe::Status>, caps: Option<&probe::Capabilities>) -> Option<DpiInfo> {
+    let current = status.and_then(|status| status.dpi).filter(|dpi| *dpi > 0);
+    let ranges: Vec<DpiRangeInfo> = caps
+        .map(|caps| {
+            caps.dpi_ranges
+                .iter()
+                .map(|span| DpiRangeInfo {
+                    min: span.min,
+                    max: span.max,
+                    step: span.step,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let values = caps.map(|caps| caps.dpi_values.clone()).unwrap_or_default();
+    if current.is_none() && ranges.is_empty() && values.is_empty() {
+        return None;
+    }
+    let lows = ranges.iter().map(|range| range.min).chain(values.iter().copied());
+    let highs = ranges.iter().map(|range| range.max).chain(values.iter().copied());
+    Some(DpiInfo {
+        current,
+        min: lows.min(),
+        max: highs.max(),
+        writable: caps.is_some_and(|caps| caps.dpi_writable),
+        ranges,
+        values,
+    })
+}
+
+fn rate_info(status: Option<&probe::Status>, caps: Option<&probe::Capabilities>) -> Option<ReportRateInfo> {
+    let current = status.and_then(|status| status.polling_rate_hz).filter(|hz| *hz > 0);
+    let options = caps.map(|caps| caps.report_rates.clone()).unwrap_or_default();
+    if current.is_none() && options.is_empty() {
+        return None;
+    }
+    Some(ReportRateInfo {
+        current,
+        writable: caps.is_some_and(|caps| caps.report_rate_writable),
+        options,
+    })
+}
+
+fn info_of(device: &NativeDevice, live: Option<&Live>) -> LogitechDeviceInfo {
+    let model = model_of(device);
+    let product_id = device
+        .found
+        .wpid
+        .filter(|_| device.receiver.is_some())
+        .unwrap_or(device.node.product_id);
+    let model_id = match (model.extended_model_id, model.product_ids.first()) {
+        (Some(extended), Some(pid)) => format!("{extended:x}{pid:04x}"),
+        _ => format!("{product_id:04x}"),
+    };
+    let status = live.and_then(|live| live.status.as_ref());
+    let caps = live.and_then(|live| live.capabilities.as_ref());
+    let name = status
+        .and_then(|status| status.name.clone())
+        .filter(|name| !name.trim().is_empty())
+        .map(|name| {
+            probe::Found {
+                name: Some(name),
+                ..device.found.clone()
+            }
+            .display_name()
+        })
+        .unwrap_or_else(|| device.name.clone());
+    let switch_mode = SWITCH_MODES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|modes| modes.get(&device.device_id))
+        .and_then(|(_, mode)| mode.clone());
+    LogitechDeviceInfo {
+        id: device.device_id.clone(),
+        name,
+        kind: kind_slug(device.found.kind),
+        pointer: device.found.kind.is_pointer(),
+        vendor_id: device.node.vendor_id,
+        product_id,
+        model_id,
+        product_ids: model.product_ids.iter().map(|id| format!("{id:04x}")).collect(),
+        connection: connection_of(device),
+        receiver: device.receiver.map(|kind| ReceiverInfo {
+            name: kind.family.label(),
+            product_id: format!("{:04x}", device.node.product_id),
+            slot: device.index,
+        }),
+        protocol: device.found.generation.map(|generation| match generation {
+            probe::Generation::V20 => "hidpp20",
+            probe::Generation::V10 => "hidpp10",
+        }),
+        online: live.and_then(|live| live.online),
+        battery: status
+            .and_then(|status| status.battery)
+            .map(|battery| BatteryInfo {
+                percent: battery.percent,
+                charging: battery.charging,
+            }),
+        dpi: dpi_info(status, caps),
+        report_rate: rate_info(status, caps),
+        switch_mode,
+        image_url: image_path(&device.device_id),
+        checked_at: live.and_then(|live| live.checked_at),
+    }
+}
+
+/// Every device of the last inventory, with what the last live reads found.
+/// No hardware is touched.
+pub(crate) fn infos() -> Vec<LogitechDeviceInfo> {
+    let cached = inventory();
+    let Some(known) = cached.as_ref() else {
+        return Vec::new();
+    };
+    let live = live();
+    known
+        .devices
+        .iter()
+        .map(|device| info_of(device, live.as_ref().and_then(|live| live.get(&device.device_id))))
+        .collect()
+}
+
+/// The inventory entry for exactly `device_id` (no name or single-device
+/// fallback: the panel always names the device it means).
+fn exact(device_id: &str) -> Option<NativeDevice> {
+    inventory()
+        .as_ref()?
+        .devices
+        .iter()
+        .find(|device| device.device_id == device_id)
+        .cloned()
+}
+
+/// The product of the HID++ node `device_id` is reached through.
+pub(crate) fn node_product(device_id: &str) -> Option<(u16, u16)> {
+    exact(device_id).map(|device| (device.node.vendor_id, device.node.product_id))
+}
+
+fn remember_live(device_id: &str, update: impl FnOnce(&mut Live)) {
+    let mut live = live();
+    let entry = live
+        .get_or_insert_with(HashMap::new)
+        .entry(device_id.to_owned())
+        .or_default();
+    update(entry);
+}
+
+/// Reads `device_id` live - battery, DPI, report rate and, once, what they
+/// can be set to - with device access held. `Ok(None)` for an id the native
+/// driver does not list.
+pub(crate) fn describe_held(device_id: &str) -> Result<Option<LogitechDeviceInfo>> {
+    if !enabled() {
+        return Ok(None);
+    }
+    refresh_if_empty();
+    let Some(device) = exact(device_id) else {
+        return Ok(None);
+    };
+    let chan = open_channel(&device.node)?;
+    let status = futures::executor::block_on(probe::read_status(&chan, device.index, device.link()));
+    let status = match status {
+        Ok(status) => status,
+        Err(ProbeError::Unanswered) => {
+            remember_live(device_id, |live| {
+                live.online = Some(false);
+                live.checked_at = Some(unix_now());
+            });
+            let live = live();
+            return Ok(Some(info_of(&device, live.as_ref().and_then(|live| live.get(device_id)))));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let needs_caps = live()
+        .as_ref()
+        .and_then(|live| live.get(device_id))
+        .is_none_or(|live| live.capabilities.is_none());
+    let capabilities = if needs_caps {
+        let allow_legacy = std::env::var(probe::LEGACY_DPI_WRITE_ENV).is_ok_and(|value| value == "1");
+        futures::executor::block_on(probe::read_capabilities(&chan, device.index, allow_legacy)).ok()
+    } else {
+        None
+    };
+    remember_live(device_id, |live| {
+        live.status = Some(status);
+        if capabilities.is_some() {
+            live.capabilities = capabilities;
+        }
+        live.online = Some(true);
+        live.checked_at = Some(unix_now());
+    });
+    let live = live();
+    Ok(Some(info_of(&device, live.as_ref().and_then(|live| live.get(device_id)))))
+}
+
+/// Why a panel write could not be made.
+#[derive(Debug, thiserror::Error)]
+pub enum SetError {
+    #[error("no Logitech device {0} is listed")]
+    UnknownDevice(String),
+    #[error("{0}")]
+    Unsupported(String),
+    #[error("{0}")]
+    Rejected(String),
+    #[error("the Logitech device did not answer (asleep or out of range)")]
+    Unanswered,
+}
+
+/// Sets the DPI and/or report rate of exactly `device_id`, through the
+/// driver's checked write path (feature confirmed, value one the device
+/// lists, read back), with device access held.
+pub(crate) fn set_held(
+    device_id: &str,
+    dpi: Option<u32>,
+    polling_rate_hz: Option<u32>,
+) -> std::result::Result<LogitechDeviceInfo, anyhow::Error> {
+    refresh_if_empty();
+    let device = exact(device_id).ok_or_else(|| SetError::UnknownDevice(device_id.to_owned()))?;
+    let chan = open_channel(&device.node)?;
+    let allow_legacy = std::env::var(probe::LEGACY_DPI_WRITE_ENV).is_ok_and(|value| value == "1");
+    let applied = futures::executor::block_on(probe::write_settings(
+        &chan,
+        device.index,
+        device.link(),
+        dpi,
+        polling_rate_hz,
+        allow_legacy,
+    ))
+    .map_err(|error| match error {
+        ProbeError::Unanswered => SetError::Unanswered,
+        ProbeError::Unsupported(what) => {
+            SetError::Unsupported(format!("{} does not support {what}", device.name))
+        }
+        ProbeError::Rejected(message) => SetError::Rejected(message),
+    })?;
+    tracing::info!(
+        device = %device.name,
+        dpi = ?applied.dpi,
+        polling_rate_hz = ?applied.polling_rate_hz,
+        "Applied settings to a Logitech device from the control panel"
+    );
+    remember_live(device_id, |live| {
+        let status = live.status.get_or_insert_with(probe::Status::default);
+        if applied.dpi.is_some() {
+            status.dpi = applied.dpi;
+        }
+        if applied.polling_rate_hz.is_some() {
+            status.polling_rate_hz = applied.polling_rate_hz;
+        }
+        live.online = Some(true);
+        live.checked_at = Some(unix_now());
+    });
+    let live = live();
+    Ok(info_of(&device, live.as_ref().and_then(|live| live.get(device_id))))
+}
+
+/// The picture-lookup model of `device_id`, for the picture endpoint.
+pub(crate) fn listed_model(device_id: &str) -> Option<crate::device_images::DeviceModel> {
+    exact(device_id).map(|device| model_of(&device))
+}
+
+#[cfg(test)]
+pub(crate) fn set_live_for_test(
+    device_id: &str,
+    status: probe::Status,
+    capabilities: Option<probe::Capabilities>,
+) {
+    remember_live(device_id, |live| {
+        live.status = Some(status);
+        live.capabilities = capabilities;
+        live.online = Some(true);
+        live.checked_at = Some(1);
+    });
+}
+
+/// Installs a canned inventory for API tests: an MX Master 3 behind a
+/// Unifying receiver (`Logitech:12345678`) and a corded G502
+/// (`Logitech:046d:c08b`). Returns their ids.
+#[cfg(test)]
+pub(crate) fn test_device() -> (String, String) {
+    use std::ffi::CString;
+    let node = |product_id: u16, product: &str| transport::HidppNode {
+        key: format!("/dev/hidraw-{product_id:04x}"),
+        path: CString::new(format!("/dev/hidraw-{product_id:04x}")).unwrap(),
+        short_path: None,
+        vendor_id: 0x046d,
+        product_id,
+        serial: String::new(),
+        product: product.into(),
+        supports_short: true,
+        supports_long: true,
+    };
+    let receiver = receivers::receiver_kind(0x046d, 0xc52b);
+    let mut devices = devices_of(
+        &node(0xc52b, "USB Receiver"),
+        receiver,
+        vec![Found {
+            index: 1,
+            name: Some("MX Master 3".into()),
+            kind: Kind::Mouse,
+            wpid: Some(0x4082),
+            serial: Some("12345678".into()),
+            generation: Some(probe::Generation::V20),
+            model_ids: vec![0xb023, 0x4082],
+            extended_model_id: Some(0),
+        }],
+    );
+    devices.extend(devices_of(
+        &node(0xc08b, "G502 HERO Gaming Mouse"),
+        None,
+        vec![Found {
+            index: DIRECT_INDEX,
+            name: None,
+            kind: Kind::Mouse,
+            wpid: None,
+            serial: None,
+            generation: Some(probe::Generation::V20),
+            model_ids: Vec::new(),
+            extended_model_id: None,
+        }],
+    ));
+    let ids = (devices[0].device_id.clone(), devices[1].device_id.clone());
+    set_inventory_for_test(devices);
+    ids
 }
 
 #[cfg(test)]

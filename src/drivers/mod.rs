@@ -35,6 +35,7 @@ mod registry;
 
 pub(crate) use bluetooth::BRAND as BLUETOOTH_BRAND;
 pub use logitech::is_native_id as is_native_logitech_id;
+pub use logitech::{LogitechDeviceInfo, SetError as LogitechSetError};
 pub use native_hid::{NativeBattery, NativeStatus, spawn_button_listener};
 
 /// A mouse Bridge discovered by itself, by scanning the HID bus for vendor
@@ -633,6 +634,140 @@ pub fn apply_settings(brand: &str, dpi: Option<u32>, polling_rate_hz: Option<u32
         polling_rate_hz,
         registry::devices_for(brand).as_ref(),
     )
+}
+
+// ---------------------------------------------------------------------------
+// The local control panel's Logitech API (`/v1/logitech/...`).
+
+/// Whether the control panel's own HID session has the node `device_id` is
+/// reached through open. Bridge then stays off it: its native requests would
+/// interleave with the panel's on the same node. Another session merely being
+/// open (the local panel always holds one for other brands) does not count.
+fn panel_holds_node(device_id: &str) -> bool {
+    let Some(product) = logitech::node_product(device_id) else {
+        return false;
+    };
+    crate::hid::active_devices()
+        .iter()
+        .any(|open| (open.vendor_id, open.product_id) == product)
+}
+
+fn node_owned_error() -> anyhow::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::WouldBlock,
+        "the control panel has this Logitech receiver or device open over WebHID",
+    )
+    .into()
+}
+
+/// The native Logitech devices with what Bridge last read from them. Lists
+/// the bus first when nothing was listed yet, or when `refresh` asks for it
+/// (Bridge re-probes only when the bus changed or the list is two minutes
+/// old).
+pub fn logitech_devices(refresh: bool) -> Vec<LogitechDeviceInfo> {
+    if !logitech::enabled() {
+        return Vec::new();
+    }
+    if refresh || logitech::infos().is_empty() {
+        let _ = detect_logitech_for_panel();
+    }
+    logitech::infos()
+}
+
+/// [`detect_logitech`], except that an open panel session only keeps Bridge
+/// off the nodes the panel itself holds open (the local panel always has a
+/// session for its other devices).
+fn detect_logitech_for_panel() -> Option<Vec<DetectedMouse>> {
+    if cfg!(test) {
+        return None;
+    }
+    let access = device_access_within(std::time::Duration::from_secs(2)).ok();
+    let held_logitech = crate::hid::active_devices()
+        .iter()
+        .any(|open| open.vendor_id == LOGITECH_VENDOR_ID);
+    let may_open = access.is_some() && !held_logitech;
+    let found = logitech::detect(may_open);
+    drop(access);
+    found
+}
+
+/// Reads one native Logitech device live. `Ok(None)` for an unknown id.
+pub fn logitech_device(device_id: &str) -> Result<Option<LogitechDeviceInfo>> {
+    let _access = device_access_within(DEVICE_ACCESS_WAIT)?;
+    if panel_holds_node(device_id) {
+        return Err(node_owned_error());
+    }
+    logitech::describe_held(device_id)
+}
+
+/// Sets DPI and/or report rate on exactly `device_id` through the native
+/// driver's checked writes.
+pub fn set_logitech_settings(
+    device_id: &str,
+    dpi: Option<u32>,
+    polling_rate_hz: Option<u32>,
+) -> Result<LogitechDeviceInfo> {
+    let mut access = device_access_within(DEVICE_ACCESS_WAIT)?;
+    if panel_holds_node(device_id) {
+        return Err(node_owned_error());
+    }
+    access.invalidate(logitech::BRAND, dpi.is_some(), polling_rate_hz.is_some())?;
+    logitech::set_held(device_id, dpi, polling_rate_hz)
+}
+
+/// The picture of a native Logitech device: a cached product render when
+/// Bridge has one, else the generic icon of its kind.
+pub fn logitech_device_image(device_id: &str) -> Option<crate::device_images::DeviceImage> {
+    let model = logitech::listed_model(device_id)?;
+    Some(crate::device_images::image_for(device_id, &model))
+}
+
+#[cfg(test)]
+pub(crate) mod logitech_test_support {
+    use super::logitech::probe;
+
+    pub(crate) use super::logitech::test_device;
+
+    /// What a live read of `device_id` found: a battery, DPI and report
+    /// rate, and a 200..8000/50 sensor with three report rates.
+    pub(crate) fn set_live_for_test(device_id: &str, percent: u8, dpi: u32, hz: u32) {
+        super::logitech::set_live_for_test(
+            device_id,
+            probe::Status {
+                battery: Some(probe::Battery {
+                    percent,
+                    charging: false,
+                }),
+                dpi: Some(dpi),
+                polling_rate_hz: Some(hz),
+                name: None,
+            },
+            Some(probe::Capabilities {
+                dpi_ranges: vec![probe::DpiSpan {
+                    min: 200,
+                    max: 8000,
+                    step: 50,
+                }],
+                dpi_values: Vec::new(),
+                dpi_writable: true,
+                report_rates: vec![125, 500, 1000],
+                report_rate_writable: true,
+            }),
+        );
+    }
+
+    pub(crate) fn encode(device_id: &str) -> String {
+        super::logitech::percent_encode(device_id)
+    }
+
+    pub(crate) fn clear() {
+        super::logitech::set_inventory_for_test(Vec::new());
+    }
+
+    /// Marks a HID device as held open by a panel session until dropped.
+    pub(crate) fn hold_open(vendor_id: u16, product_id: u16) -> impl Sized {
+        crate::hid::hold_open_device_for_test(vendor_id, product_id)
+    }
 }
 
 #[cfg(test)]
