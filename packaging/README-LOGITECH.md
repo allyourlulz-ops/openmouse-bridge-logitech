@@ -155,8 +155,24 @@ against the rates the current connection lists) and Report Rate `0x8060`
 - Bridge uses its own HID++ software id (0xB), so it does not take replies
   meant for the Linux kernel driver or other tools.
 - `OPENMOUSE_LOGITECH_NATIVE=0` turns the native driver off entirely.
+- **The OpenMouse control panel, built in.** Bridge serves its own copy of
+  the OpenMouse web panel, so it works without control.openmouse.app.
+
+## Open the control panel
+
+Click Bridge's tray icon and press **Open OpenMouse**, or
+browse to <http://127.0.0.1:17846/> while Bridge is running. Set
+`OPENMOUSE_PANEL_URL=hosted` to have the tray open the hosted panel instead.
 
 ## Third-party credits
+
+- OpenMouse web panel (<https://github.com/OpenMouse-Project/openmouse>,
+  **AGPL-3.0-or-later**): the control panel built into the binary. It is
+  modified; its complete source and the list of changes
+  (`web-panel/LOCAL-CHANGES.md`) are published in
+  <https://github.com/allyourlulz-ops/openmouse-bridge-logitech> under
+  `web-panel/`. The AGPL applies to the panel only; OpenMouse Bridge and
+  this build's own code stay **MIT**.
 
 - OpenLogi (<https://github.com/AprilNEA/OpenLogi>, MIT OR
   Apache-2.0; `openlogi-hidpp` 0BSD): the vendored HID++ crates and the

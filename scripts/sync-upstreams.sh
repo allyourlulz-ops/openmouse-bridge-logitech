@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Brings the Logitech build up to date with both upstreams and decides
+# Brings the Logitech build up to date with its upstreams and decides
 # whether there is something to release. Run from a clean checkout of main
 # (full history); it commits at most one commit on top of HEAD and never
 # pushes.
@@ -18,7 +18,11 @@
 #    imported), which the default GITHUB_TOKEN may push: it cannot push
 #    commits that touch workflow files, and upstream's do.
 # 2. OpenLogi: scripts/sync-openlogi.sh refreshes vendor/openlogi/.
-# 3. Version: `<upstream version>-logi.<N>`. N goes up by one from the
+# 3. OpenMouse web panel: scripts/sync-web-panel.sh three-way merges
+#    upstream's default branch into web-panel/ (base: OPENMOUSE_WEB_SHA).
+#    Upstream's functions/, .github/ and backend tests are never taken; a
+#    conflict fails the run.
+# 4. Version: `<upstream version>-logi.<N>`. N goes up by one from the
 #    current version when that version was already released, so every
 #    release is newer than the last.
 #
@@ -26,10 +30,12 @@
 #   RELEASED        true when a release of the current version exists
 #   FORCE           true to release even when neither upstream changed
 #   SKIP_OPENLOGI   true to leave vendor/openlogi/ as it is
+#   SKIP_WEB        true to leave web-panel/ as it is
 #   BRIDGE_REMOTE   default https://github.com/OpenMouse-Project/OpenMouse-Bridge
 #   BRIDGE_REF      default main
-#   GITHUB_OUTPUT   if set, `release`, `version`, `bridge_sha`, `openlogi_sha`
-#                   and `changed` are written there
+#   WEB_REMOTE      default https://github.com/OpenMouse-Project/openmouse
+#   GITHUB_OUTPUT   if set, `release`, `version`, `bridge_sha`, `openlogi_sha`,
+#                   `web_sha` and `changed` are written there
 #
 # Exit status: 0 with release=true/false; non-zero on a conflict or error.
 set -euo pipefail
@@ -40,6 +46,7 @@ env_file="packaging/logitech/upstreams.env"
 RELEASED="${RELEASED:-false}"
 FORCE="${FORCE:-false}"
 SKIP_OPENLOGI="${SKIP_OPENLOGI:-false}"
+SKIP_WEB="${SKIP_WEB:-false}"
 remote="${BRIDGE_REMOTE:-https://github.com/OpenMouse-Project/OpenMouse-Bridge}"
 bridge_ref="${BRIDGE_REF:-main}"
 
@@ -53,6 +60,7 @@ output() {
 . "$env_file"
 old_bridge="$OPENMOUSE_BRIDGE_SHA"
 old_openlogi="$OPENLOGI_SHA"
+old_web="$OPENMOUSE_WEB_SHA"
 read -r current_version _ current_n < <(python3 scripts/logi_tree.py info)
 echo "current: $current_version (released: $RELEASED)"
 
@@ -143,17 +151,38 @@ if [ "$SKIP_OPENLOGI" != true ]; then
     esac
 fi
 
+web_changed=false
+if [ "$SKIP_WEB" != true ]; then
+    result="$(scripts/sync-web-panel.sh)"
+    echo "OpenMouse web panel: $result"
+    case "$result" in
+        updated*)
+            web_changed=true
+            read -r _ _ _ web_commits <<<"$result"
+            # shellcheck source=/dev/null
+            . "$env_file"
+            {
+                echo "- Merged the OpenMouse web panel (\`web-panel/\`) at"
+                echo "  [\`${OPENMOUSE_WEB_SHA:0:7}\`](https://github.com/OpenMouse-Project/openmouse/commit/$OPENMOUSE_WEB_SHA)"
+                echo "  ($web_commits new upstream commit(s) since \`${old_web:0:7}\`)."
+            } >>"$notes"
+            ;;
+    esac
+fi
+
 # Upstream's version is what the (normalized, merged) tree says without our
 # suffix: when the bridge was merged, Cargo.toml holds upstream's version now.
 read -r tree_version base_version _ < <(python3 scripts/logi_tree.py info)
 changed=false
-if [ "$bridge_changed" = true ] || [ "$openlogi_changed" = true ]; then changed=true; fi
+if [ "$bridge_changed" = true ] || [ "$openlogi_changed" = true ] || [ "$web_changed" = true ]; then
+    changed=true
+fi
 
 if [ "$changed" = false ] && [ "$RELEASED" = true ] && [ "$FORCE" != true ]; then
     output changed false
     output release false
     output version "$current_version"
-    echo "Neither upstream changed since $current_version; nothing to release."
+    echo "No upstream changed since $current_version; nothing to release."
     exit 0
 fi
 
@@ -170,6 +199,7 @@ if [ "$changed" = false ] && [ "$version" = "$current_version" ]; then
     . "$env_file"
     output bridge_sha "$OPENMOUSE_BRIDGE_SHA"
     output openlogi_sha "$OPENLOGI_SHA"
+    output web_sha "$OPENMOUSE_WEB_SHA"
     exit 0
 fi
 
@@ -179,7 +209,7 @@ else
     python3 scripts/logi_tree.py set-version "$version"
 fi
 if [ "$changed" = false ]; then
-    echo "- Rebuilt on request with both upstreams unchanged." >>"$notes"
+    echo "- Rebuilt on request with every upstream unchanged." >>"$notes"
 fi
 { echo "### Upstream"; echo; cat "$notes"; } >"$notes.section"
 python3 scripts/logi_tree.py add-notes "$version" "$notes.section"
@@ -196,10 +226,12 @@ git add -A
 git commit -q -m "Sync upstreams ($version)
 
 OpenMouse Bridge: $OPENMOUSE_BRIDGE_SHA
-OpenLogi: $OPENLOGI_SHA"
+OpenLogi: $OPENLOGI_SHA
+OpenMouse web panel: $OPENMOUSE_WEB_SHA"
 echo "committed $(git rev-parse HEAD) as $version"
 output changed true
 output release true
 output version "$version"
 output bridge_sha "$OPENMOUSE_BRIDGE_SHA"
 output openlogi_sha "$OPENLOGI_SHA"
+output web_sha "$OPENMOUSE_WEB_SHA"

@@ -37,6 +37,13 @@ This repository is almost entirely other people's work:
   so they build outside OpenLogi's workspace. Device pictures come from
   OpenLogi's asset mirror at run time, using the lookup of its
   `openlogi-assets` crate (MIT OR Apache-2.0).
+- **OpenMouse web panel** by the OpenMouse Project —
+  <https://github.com/OpenMouse-Project/openmouse>, **AGPL-3.0-or-later**.
+  It is in [`web-panel/`](../web-panel) with its full source published in this
+  repository, modified for local use (the changed files are listed in
+  [`web-panel/LOCAL-CHANGES.md`](../web-panel/LOCAL-CHANGES.md)), and is built
+  into the Bridge binary as the local control panel. The AGPL covers
+  `web-panel/` only; Bridge and this build's own code stay **MIT**.
 - **GPUI** (Zed Industries) — the Windows backend in
   [`vendor/gpui-pre-windows`](../vendor/gpui-pre-windows) is **Apache-2.0**,
   patched to compile its shaders at run time.
@@ -57,14 +64,24 @@ in each release's notes.
   `releases/latest/download/latest.json` here, never upstream's, because an
   upstream release would replace this build and drop the Logitech driver.
 
+- Its own copy of the OpenMouse control panel, served by Bridge (see below),
+  so it does not depend on control.openmouse.app.
+
 Details: [`packaging/README-LOGITECH.md`](../packaging/README-LOGITECH.md).
+
+## Open the control panel
+
+Click Bridge's tray icon and press **Open OpenMouse**, or
+browse to <http://127.0.0.1:17846/> while Bridge is running. The panel is
+served by Bridge itself on the loopback address and works offline.
+`OPENMOUSE_PANEL_URL=hosted` makes the tray open the hosted panel instead.
 
 ## How releases are made
 
 [`.github/workflows/sync-build-release.yml`](workflows/sync-build-release.yml)
 runs daily (07:17 UTC) and on demand. It merges upstream OpenMouse Bridge's
-`main` and refreshes the OpenLogi crates from OpenLogi's default branch. If
-neither changed since the last release it stops. Otherwise it runs
+`main`, refreshes the OpenLogi crates from OpenLogi's default branch and
+merges the OpenMouse web panel into `web-panel/`. If none of them changed since the last release it stops. Otherwise it runs
 `cargo test` on Ubuntu, builds Windows (x86_64-pc-windows-msvc) and Linux
 (Ubuntu 22.04, for an old glibc floor), packages the zips, and publishes a
 release named `<upstream version>-logi.<N>` with a `latest.json`. Only then

@@ -1,8 +1,9 @@
 name: Sync, build and release
 
 # The Logitech build follows upstream by itself. Every day (and on demand) it
-# merges upstream OpenMouse Bridge's main and refreshes the vendored OpenLogi
-# crates. When either changed it runs the tests, builds Windows and Linux, and
+# merges upstream OpenMouse Bridge's main, refreshes the vendored OpenLogi
+# crates and merges the OpenMouse web panel into web-panel/. When any of them
+# changed it runs the tests, builds Windows and Linux, and
 # publishes a release with the latest.json the in-app updater reads. Main only
 # moves to the merged state after that release exists. A merge conflict, a
 # failed test or a failed build stops the run: nothing is published and main
@@ -86,7 +87,7 @@ jobs:
           {
             echo "### ${{ steps.sync.outputs.release == 'true' && 'Releasing' || 'Nothing new' }} ${{ steps.sync.outputs.version }}"
             echo
-            sed -n 's/^\(OPENMOUSE_BRIDGE_SHA\|OPENLOGI_SHA\)=/- \1 /p' packaging/logitech/upstreams.env
+            sed -n 's/^\(OPENMOUSE_BRIDGE_SHA\|OPENLOGI_SHA\|OPENMOUSE_WEB_SHA\)=/- \1 /p' packaging/logitech/upstreams.env
           } >> "$GITHUB_STEP_SUMMARY"
 
   test:

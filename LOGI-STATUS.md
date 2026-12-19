@@ -57,6 +57,31 @@ OpenMouse-Bridge e5945d9 / v1.0.5 and OpenLogi 6b64b20 / v0.9.0).
 - README-LOGITECH: receivers without HID++ are not listed (wrong line fixed);
   OpenLogi asset mirror credited.
 
+## Local control panel (1.0.5-logi.4, local commits, not pushed yet)
+- `web-panel/`: OpenMouse web panel (OpenMouse-Project/openmouse a569d0a,
+  AGPL-3.0-or-later) imported in 808ff8f without `functions/`, `.github/`
+  and the six backend tests (admin-token, admin-unban, discord-card,
+  security-headers, security-middleware, web-security). Modifications and
+  added files: `web-panel/LOCAL-CHANGES.md` (the AGPL notice).
+- 8f52794 (WIP): `src/local_panel.rs` serves the panel embedded by
+  `build.rs` (from `web-panel/dist`, built by `web-panel/local/build.sh`) on
+  http://127.0.0.1:17846/; tray "Open OpenMouse" opens it
+  (`OPENMOUSE_PANEL_URL` overrides, `hosted` = control.openmouse.app;
+  `OPENMOUSE_PANEL_DIR` serves a folder). Bridge REST endpoints for the
+  native Logitech driver; `features/logitech-bridge` client in the panel.
+- `scripts/sync-web-panel.sh`, called by sync-upstreams.sh after OpenLogi
+  (`SKIP_WEB=true` skips): merge-tree of upstream's default branch into
+  `web-panel/` with OPENMOUSE_WEB_SHA as base; excluded paths removed from
+  base and upstream before the merge; any conflict exits 1. Web SHA goes in
+  the sync commit message, the `web_sha` output and the step summary.
+  Checked locally: no-op at a569d0a, clean re-merge from 6891b93, conflict
+  exit 1 with the tree untouched.
+- Docs: licence note (panel AGPL, Bridge MIT) and "Open the control panel"
+  in .github/README.md and packaging/README-LOGITECH.md.
+- Still to do: push; CI must build the panel (`web-panel/local/build.sh`,
+  needs Node) before `cargo build` so the release embeds it; first run of
+  the web sync in CI.
+
 ## First automated release (2026-12-18)
 - Run https://github.com/allyourlulz-ops/openmouse-bridge-logitech/actions/runs/50362992607
   succeeded on the first attempt: merged upstream ff4cdad (1 commit after

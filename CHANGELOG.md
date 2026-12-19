@@ -5,6 +5,26 @@ the version in `Cargo.toml` and the release tag. The release workflow
 publishes the entry as the release notes and in `latest.json` (what Bridge's
 update check shows), and refuses to release a version without one.
 
+## 1.0.5-logi.4
+
+### New
+
+- The OpenMouse control panel is built into Bridge and served on
+  <http://127.0.0.1:17846/>. The tray's **Open OpenMouse** opens it, so the
+  panel works offline and no longer depends on control.openmouse.app
+  (`OPENMOUSE_PANEL_URL=hosted` opens the hosted panel instead). The local
+  panel has no analytics, service worker or release checks.
+- The panel lists Logitech devices through Bridge's native
+  HID++ driver.
+
+### Changes
+
+- The panel (`web-panel/`) follows upstream OpenMouse
+  (<https://github.com/OpenMouse-Project/openmouse>) automatically, like
+  Bridge and OpenLogi. It is AGPL-3.0-or-later with its source in this
+  repository; the changes made to it are listed in
+  `web-panel/LOCAL-CHANGES.md`. Bridge stays MIT.
+
 ## 1.0.5-logi.3
 
 ### New
