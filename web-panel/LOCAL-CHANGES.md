@@ -35,6 +35,18 @@ Not taken from upstream (they belong to the hosted site, not the panel):
   `LogitechBridgeClient` (mouse client, no keyboard client, support score,
   "Logitech" brand).
 - `src/shared/device-images.ts` — shows Bridge's device pictures for them.
+- `src/main.tsx` (again) — calls `registerEvisionK708()`, which adds the
+  Redragon K708's lighting collection to the shared HID filter list.
+- `src/device/device-clients.ts` (again) — `createKeyboardClient` returns
+  `EvisionK708KeyboardClient` for the K708, and `isKeyboardClient` knows it.
+- `src/features/devices/cards/KeyboardPanel.tsx` — shows the K708 lighting
+  panel for the `evision` keyboard family.
+- `src/features/devices/workspace-tabs.ts` — the K708 gets the Overview and
+  Lighting tabs.
+
+The `evision` family is not added to upstream's family unions (they change
+whenever upstream adds a keyboard, so editing them would conflict); the
+client casts its tag and the hooks compare it as a string.
 
 ## Added files
 
@@ -47,4 +59,12 @@ Not taken from upstream (they belong to the hosted site, not the panel):
   the build if a remote analytics/fonts/GitHub API host is left in),
   `stubs/posthog.ts`, `stubs/register-sw.ts`, `stubs/updates.ts`, and
   `fonts/` (JetBrains Mono, SIL OFL 1.1, `fonts/JetBrainsMono-OFL.txt`).
+- `src/features/evision/` — Redragon K708 RGB Pro (EVision 320F:511B cable,
+  320F:511C dongle) per-key lighting, written for this build (protocol notes
+  and references in `../docs/evision-k708.md`):
+  `k708-protocol.ts` (LED map, frame and report encoder), `frame-limiter.ts`
+  (latest-wins frame pacing, 10/s on the dongle), `k708-client.ts` (keyboard
+  client, lighting only), `register.ts` (HID filters),
+  `K708LightingPanel.tsx` (the panel), and the tests
+  `k708-protocol.test.ts`, `frame-limiter.test.ts`, `k708-client.test.ts`.
 - `LOCAL-CHANGES.md` — this file.

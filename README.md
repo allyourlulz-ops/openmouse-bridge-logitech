@@ -4,6 +4,9 @@
 > This tree adds a native Logitech HID++ driver built on OpenLogi's HID++
 > crates. See [packaging/README-LOGITECH.md](packaging/README-LOGITECH.md)
 > and the third-party notice at the end of this file.
+> The control panel also has per-key RGB lighting for the Redragon K708 RGB
+> Pro (cable and 2.4G dongle); it is **untested on hardware** (protocol
+> notes: [docs/evision-k708.md](docs/evision-k708.md)).
 
 > [!WARNING]
 > **Work in progress.** This is the new OpenMouse Bridge,

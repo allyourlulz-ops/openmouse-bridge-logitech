@@ -6,6 +6,7 @@ import { App } from "./app/App";
 import { UnsupportedNotice } from "./app/UnsupportedNotice";
 import { installBridgeHid, isBridgeHidActive, setBridgeDeviceExtension } from "./features/bridge/bridge-hid";
 import { augmentBridgeDevices } from "./features/logitech-bridge/logitech-bridge";
+import { registerEvisionK708 } from "./features/evision/register";
 import {
   onLocalNetworkPermissionGranted,
   refreshLocalNetworkPermission,
@@ -67,6 +68,7 @@ onLocalNetworkPermissionGranted(() => {
 void refreshLocalNetworkPermission();
 // Logitech build: list the Logitech devices Bridge drives natively.
 setBridgeDeviceExtension(augmentBridgeDevices);
+registerEvisionK708(); // Logitech build: Redragon K708 (EVision) lighting collection
 void installBridgeHid({ force: true }).then(async (hasHid) => {
   await ensureDisplayLocale(initialUiLocale());
   const notice = unsupportedNotice({

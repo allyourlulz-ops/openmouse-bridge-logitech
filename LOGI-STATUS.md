@@ -82,6 +82,26 @@ OpenMouse-Bridge e5945d9 / v1.0.5 and OpenLogi 6b64b20 / v0.9.0).
   needs Node) before `cargo build` so the release embeds it; first run of
   the web sync in CI.
 
+## Redragon K708 RGB Pro lighting (1.0.5-logi.5, local commit, not pushed)
+- Panel-side EVision client in `web-panel/src/features/evision/` (listed in
+  web-panel/LOCAL-CHANGES.md); protocol notes, references and the avoided
+  flash-writing commands in `docs/evision-k708.md`. Cable 320F:511B, dongle
+  320F:511C, interface 1 / usage page 0xFF1C, report 0x04, live colour
+  command 0x12 only, 12 x 24-byte reports per frame.
+- Controls: solid colour, host-side brightness (the keyboard's own
+  brightness is a stored parameter), per-key picker on the 81-key layout,
+  "Stop live control" (no documented hand-back command, so it only stops
+  sending). Frames: latest wins, >= 100 ms apart on the dongle, 34 ms on the
+  cable, 1 s keep-alive while live. Nothing is sent on connect.
+- Hooks: main.tsx, device-clients.ts, KeyboardPanel.tsx, workspace-tabs.ts
+  (one or two lines each). Family tag `evision` kept out of upstream's unions.
+- Bridge: the HID socket has no vendor allow-list (it lists the vendor ids
+  the panel asks for; 0x320F was already asked for by Glorious). The Linux
+  udev rule got a line for 320F:511B/511C hidraw (src/hid_access.rs and
+  install-linux.sh, test updated).
+- Untested on hardware. Unknowns: what the board does when frames stop,
+  whether `0x12` ever touches flash (assumed not), checksum tolerance.
+
 ## First automated release (2026-12-18)
 - Run https://github.com/allyourlulz-ops/openmouse-bridge-logitech/actions/runs/50362992607
   succeeded on the first attempt: merged upstream ff4cdad (1 commit after

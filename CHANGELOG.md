@@ -5,6 +5,24 @@ the version in `Cargo.toml` and the release tag. The release workflow
 publishes the entry as the release notes and in `latest.json` (what Bridge's
 update check shows), and refuses to release a version without one.
 
+## 1.0.5-logi.5
+
+### New
+
+- Per-key RGB lighting for the Redragon K708 RGB Pro (EVision controller,
+  USB 320F:511B and its 2.4G dongle 320F:511C) in the control panel: one
+  colour for every key, brightness, a per-key colour picker on the 81-key
+  layout, and a button to stop live control. Lighting only: nothing is
+  written to the keyboard's stored settings, keymap or firmware. Updates are
+  held to 10 a second over the dongle. **Untested on hardware.** The screen
+  and the knob are not supported; Bluetooth is not supported.
+
+### Changes
+
+- Linux: the udev rule also gives the signed-in user the K708's hidraw nodes
+  (cable and dongle). Existing installs pick this up after re-running
+  `install-linux.sh` or the panel's **Fix permissions**.
+
 ## 1.0.5-logi.4
 
 ### New

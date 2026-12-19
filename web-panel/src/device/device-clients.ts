@@ -20,6 +20,7 @@ import { MchoseKeyboardClient } from "./mchose-keyboard.ts";
 import { AttackSharkR82KeyboardClient } from "./attackshark-r82-keyboard.ts";
 import type { PulsarClient, SupportedClient } from "@openmouse/protocol/drivers/registry";
 import { isLogitechBridgeDevice, LogitechBridgeClient } from "../features/logitech-bridge/logitech-bridge.ts";
+import { EvisionK708KeyboardClient } from "../features/evision/k708-client.ts";
 export { describeHidDevice } from "./hid-diagnostics.ts";
 export { type PulsarClient, type SupportedClient };
 
@@ -155,6 +156,7 @@ export async function prepareAutoConnectClient(client: SupportedClient): Promise
 export type { KeyboardClient };
 
 export function isKeyboardClient(client: SupportedClient | KeyboardClient): client is KeyboardClient {
+  if (client instanceof EvisionK708KeyboardClient) return true; // Logitech build: Redragon K708 lighting
   return client instanceof WuqueKeyboardClient || client instanceof KochiKeyboardClient || client instanceof WootingKeyboardClient
     || client instanceof RazerKeyboardClient || client instanceof LogitechKeyboardClient || client instanceof SteelSeriesKeyboardClient
     || client instanceof KeychronKeyboardClient || client instanceof ArbiterKeyboardClient || client instanceof MchoseKeyboardClient
@@ -176,6 +178,7 @@ export function createKeyboardClient(device: HIDDevice): KeyboardClient | null {
       open: () => device.open(), close: () => device.close(),
     }) : null;
   }
+  if (EvisionK708KeyboardClient.isSupported(device)) return new EvisionK708KeyboardClient(device); // Logitech build
   if (RedragonKeyboardClient.isSupported(device)) return new RedragonKeyboardClient(device);
   if (WootingKeyboardClient.isSupported(device)) return new WootingKeyboardClient(device);
   if (KochiKeyboardClient.isSupported(device)) return new KochiKeyboardClient(device);

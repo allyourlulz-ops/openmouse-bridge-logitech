@@ -224,6 +224,9 @@ SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="046d", PROGRAM="/bin/sh 
 # Logitech build: every Logitech hidraw node over USB (bus 0003) or Bluetooth
 # (bus 0005), for the native HID++ driver (receivers and keyboards included).
 SUBSYSTEM=="hidraw", KERNELS=="0003:046D:*|0005:046D:*", @ACCESS@
+# Logitech build: the Redragon K708 RGB Pro (EVision 320F:511B cable,
+# 320F:511C 2.4G dongle), whose per-key lighting the panel drives.
+SUBSYSTEM=="hidraw", KERNELS=="0003:320F:511B.*|0003:320F:511C.*", @ACCESS@
 OPENMOUSE_UDEV_RULE
 }
 

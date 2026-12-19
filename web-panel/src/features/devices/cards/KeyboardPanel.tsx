@@ -21,6 +21,7 @@ const ViaKeyboardPanel = lazy(() => import("./ViaKeyboardPanel").then(({ ViaKeyb
 const GloriousKeyboardPanel = lazy(() => import("./GloriousKeyboardPanel").then(({ GloriousKeyboardPanel }) => ({ default: GloriousKeyboardPanel })));
 const HoltekKeyboardPanel = lazy(() => import("./HoltekKeyboardPanel").then(({ HoltekKeyboardPanel }) => ({ default: HoltekKeyboardPanel })));
 const SteelSeriesKeyboardPanel = lazy(() => import("./SteelSeriesKeyboardPanel").then(({ SteelSeriesKeyboardPanel }) => ({ default: SteelSeriesKeyboardPanel })));
+const K708LightingPanel = lazy(() => import("../../evision/K708LightingPanel").then(({ K708LightingPanel }) => ({ default: K708LightingPanel }))); // Logitech build
 const AttackSharkKeyboardPanel = lazy(() => import("./AttackSharkKeyboardPanel").then(({ AttackSharkKeyboardPanel }) => ({ default: AttackSharkKeyboardPanel })));
 
 const TRAVEL = { min: 0.1, max: 4, step: 0.1, scale: ["0.1", "", "4.0"] as const };
@@ -39,6 +40,7 @@ function millimetres(value: number): string {
 export function KeyboardPanel({ snapshot }: { snapshot: ControlSnapshot }): ReactNode {
   const keyboard = snapshot.keyboard;
   if (!keyboard) return null;
+  if ((keyboard.family as string) === "evision") return <Suspense fallback={null}><K708LightingPanel snapshot={snapshot} /></Suspense>; // Logitech build
   if (keyboard.family === "redragon") return <Suspense fallback={null}><RedragonKeyboardPanel key={keyboard.name} snapshot={snapshot} /></Suspense>;
   if (keyboard.family === "kochi") return <KochiKeyboardPanel snapshot={snapshot} />;
   if (keyboard.family === "keychron") return <Suspense fallback={null}><KeychronKeyboardPanel snapshot={snapshot} /></Suspense>;
