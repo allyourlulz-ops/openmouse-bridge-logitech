@@ -90,8 +90,8 @@ jobs:
             sed -n 's/^\(OPENMOUSE_BRIDGE_SHA\|OPENLOGI_SHA\|OPENMOUSE_WEB_SHA\)=/- \1 /p' packaging/logitech/upstreams.env
           } >> "$GITHUB_STEP_SUMMARY"
 
-  test:
-    name: Test (ubuntu x86_64)
+  panel:
+    name: Build the local control panel
     needs: sync
     if: needs.sync.outputs.release == 'true'
     runs-on: ubuntu-latest
@@ -100,6 +100,40 @@ jobs:
         with:
           ref: ${{ needs.sync.outputs.candidate }}
           persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web-panel/package-lock.json
+      # Installs, type-checks, builds, checks web-panel/dist and runs the
+      # panel's unit tests. build.rs embeds the result into the binary.
+      - name: Build and test the panel
+        env:
+          RUN_TESTS: "1"
+        run: web-panel/local/build.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: panel-dist
+          path: web-panel/dist
+          if-no-files-found: error
+
+  test:
+    name: Test (ubuntu x86_64)
+    needs: [sync, panel]
+    if: needs.sync.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    env:
+      # The build fails if web-panel/dist is missing instead of shipping without it.
+      OPENMOUSE_REQUIRE_PANEL: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.sync.outputs.candidate }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: panel-dist
+          path: web-panel/dist
       - name: Install Linux HID and GUI dependencies
         run: sudo apt-get update && sudo apt-get install -y build-essential clang cmake pkg-config libudev-dev libssl-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev libgl1-mesa-dev libfontconfig-dev libfreetype-dev libasound2-dev
       - uses: dtolnay/rust-toolchain@stable
@@ -115,14 +149,21 @@ jobs:
 
   windows:
     name: Build Windows x64
-    needs: sync
+    needs: [sync, panel]
     if: needs.sync.outputs.release == 'true'
     runs-on: windows-latest
+    env:
+      # The build fails if web-panel/dist is missing instead of shipping without it.
+      OPENMOUSE_REQUIRE_PANEL: "1"
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.sync.outputs.candidate }}
           persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: panel-dist
+          path: web-panel/dist
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -148,16 +189,23 @@ jobs:
 
   linux:
     name: Build Linux x64 (ubuntu 22.04)
-    needs: sync
+    needs: [sync, panel]
     if: needs.sync.outputs.release == 'true'
     # The oldest runner image on offer, so the binary runs on any distro whose
     # glibc is at least as new (Arch/Omarchy always is), as upstream does.
     runs-on: ubuntu-22.04
+    env:
+      # The build fails if web-panel/dist is missing instead of shipping without it.
+      OPENMOUSE_REQUIRE_PANEL: "1"
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.sync.outputs.candidate }}
           persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: panel-dist
+          path: web-panel/dist
       - name: Install Linux HID and GUI dependencies
         run: sudo apt-get update && sudo apt-get install -y build-essential clang cmake pkg-config libudev-dev libssl-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev libgl1-mesa-dev libfontconfig-dev libfreetype-dev libasound2-dev
       - uses: dtolnay/rust-toolchain@stable
@@ -174,6 +222,34 @@ jobs:
           ! ldd target/release/openmouse-bridge | grep 'not found'
           # Highest glibc symbol version it needs (22.04 ships 2.35).
           objdump -T target/release/openmouse-bridge | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
+      - name: Smoke test the served panel and API
+        env:
+          OPENMOUSE_BRIDGE_HEADLESS: "1"
+          RUST_LOG: info
+        run: |
+          set -euo pipefail
+          bin=target/release/openmouse-bridge
+          "$bin" --headless > bridge.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do
+            if curl -fsS -o /dev/null http://127.0.0.1:17846/v1/status 2>/dev/null \
+               || (echo > /dev/tcp/127.0.0.1/17846) 2>/dev/null; then break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then cat bridge.log; echo "::error::the bridge exited"; exit 1; fi
+            sleep 1
+          done
+          html="$(curl -fsS http://127.0.0.1:17846/)" || { cat bridge.log; exit 1; }
+          if ! grep -qE '<div id="(root|control-app)"|<title>OpenMouse Control</title>' <<<"$html"; then
+            echo "$html" | head -40; cat bridge.log
+            echo "::error::/ did not serve the embedded panel"; exit 1
+          fi
+          echo "panel served: $(grep -o '<title>[^<]*</title>' <<<"$html")"
+          json="$(curl -fsS http://127.0.0.1:17846/v1/logitech/devices)" || { cat bridge.log; exit 1; }
+          python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print("devices JSON ok:", sorted(d) if isinstance(d, dict) else type(d).__name__)' "$json"
+          kill "$pid"
+          wait "$pid" 2>/dev/null || true
+          trap - EXIT
+          echo "--- bridge log ---"; cat bridge.log
       - uses: actions/upload-artifact@v6
         with:
           name: bin-linux
@@ -202,6 +278,7 @@ jobs:
           cache-dependency-path: native-hid/package-lock.json
       - uses: actions/download-artifact@v7
         with:
+          pattern: bin-*
           path: bins
       - name: Prepare the Node.js helper and runtimes
         run: |
